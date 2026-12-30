@@ -18,6 +18,7 @@ import type {
 } from './ProceduralMaterials';
 import type {
   AcousticHeatmapMetric,
+  CrowdMode,
   SeatColorMode,
   StageSoundSourceBeacon,
 } from './types';
@@ -39,6 +40,7 @@ const AVAILABILITY_COLORS: Readonly<Record<SeatAvailabilityStatus, THREE.Color>>
 const COLOR_SELECTED = new THREE.Color('#fde047');
 const COLOR_COMPARE_A = new THREE.Color('#38bdf8');
 const COLOR_COMPARE_B = new THREE.Color('#f472b6');
+const COLOR_SEARCH_MATCH = new THREE.Color('#2dd4bf');
 const COLOR_HOVER_MIX = new THREE.Color('#fff7d6');
 const COLOR_HEATMAP_STOPS = [
   new THREE.Color('#1e1b4b'), // deep indigo (low)
@@ -618,6 +620,229 @@ export function computeFloorRiserLayout(venue: VenueDefinition): {
   return { risers, leds };
 }
 
+export interface AudienceMemberPlacement {
+  readonly seatId: string;
+  readonly seatIndex: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly yawRad: number;
+  readonly heightScale: number;
+  readonly widthScale: number;
+  readonly crownHeightM: number;
+  readonly attireHex: string;
+  readonly hairHex: string;
+}
+
+const AUDIENCE_ATTIRE_PALETTE = [
+  '#232833',
+  '#1e2a3c',
+  '#35222d',
+  '#22312d',
+  '#322823',
+  '#2c303b',
+  '#3c2228',
+  '#3a332b',
+  '#25303c',
+  '#332c39',
+] as const;
+
+const AUDIENCE_HAIR_PALETTE = [
+  '#1a1715',
+  '#2a211b',
+  '#3b2d22',
+  '#4a3a2d',
+  '#231e1b',
+  '#5a534e',
+  '#2f261e',
+  '#171516',
+] as const;
+
+const BASE_CROWN_HEIGHT_M = 1.264;
+
+function hashSeatSeed(index: number, salt: number): number {
+  let h = (Math.imul(index + 1, 2654435761) ^ Math.imul(salt + 17, 2246822519)) >>> 0;
+  h = Math.imul(h ^ (h >>> 13), 3266489917) >>> 0;
+  return (h ^ (h >>> 16)) >>> 0;
+}
+
+/**
+ * Pure deterministic seated-audience layout generator for sightline obstruction
+ * inspection. Populates realistic human seated heights (1.21 m – 1.37 m crown
+ * vs 1.18 m eye level) with natural posture jitter, always excluding the active
+ * Seat POV seat so the camera never clips inside its own occupant.
+ */
+export function computeAudienceLayout(
+  venue: VenueDefinition,
+  crowdMode: CrowdMode,
+  ticketingMap: LiveEventSeatMap | null,
+  povHiddenSeatId: string | null,
+): readonly AudienceMemberPlacement[] {
+  if (crowdMode === 'empty') {
+    return [];
+  }
+
+  const out: AudienceMemberPlacement[] = [];
+  const validTicketMap =
+    ticketingMap && ticketingMap.venueId === venue.id ? ticketingMap : null;
+
+  for (let i = 0; i < venue.seats.length; i += 1) {
+    const seat = venue.seats[i]!;
+    if (seat.id === povHiddenSeatId) {
+      continue;
+    }
+
+    const hOcc = hashSeatSeed(seat.instanceIndex, 1) % 100;
+    if (crowdMode === 'full') {
+      // Realistic ~92% sold-out house with occasional natural empty gaps
+      if (hOcc >= 92) continue;
+    } else if (crowdMode === 'tickets') {
+      if (validTicketMap) {
+        const st = validTicketMap.seatStates[seat.id]?.status;
+        if (st !== 'sold' && st !== 'held') continue;
+      } else if (hOcc >= 58) {
+        continue;
+      }
+    }
+
+    const hHeight = (hashSeatSeed(seat.instanceIndex, 2) & 0xffff) / 65535;
+    const hWidth = (hashSeatSeed(seat.instanceIndex, 3) & 0xffff) / 65535;
+    const hYaw = (hashSeatSeed(seat.instanceIndex, 4) & 0xffff) / 65535;
+    const hShift = (hashSeatSeed(seat.instanceIndex, 5) & 0xffff) / 65535;
+    const hAttire = hashSeatSeed(seat.instanceIndex, 6) % AUDIENCE_ATTIRE_PALETTE.length;
+    const hHair = hashSeatSeed(seat.instanceIndex, 7) % AUDIENCE_HAIR_PALETTE.length;
+
+    // Realistic adult seated height variation: 1.21 m .. 1.37 m crown height
+    const heightScale = 0.955 + hHeight * 0.13;
+    const widthScale = 0.92 + hWidth * 0.16;
+    const yawJitter = (hYaw - 0.5) * 0.22; // ±6.3 deg natural head/torso angle
+    const lateralJitter = (hShift - 0.5) * 0.036; // ±1.8 cm lateral seating offset
+
+    const rightX = Math.cos(seat.facingYawRad);
+    const rightZ = -Math.sin(seat.facingYawRad);
+
+    out.push({
+      seatId: seat.id,
+      seatIndex: i,
+      x: seat.position.x + rightX * lateralJitter,
+      y: seat.position.y,
+      z: seat.position.z + rightZ * lateralJitter,
+      yawRad: seat.facingYawRad + yawJitter,
+      heightScale,
+      widthScale,
+      crownHeightM: BASE_CROWN_HEIGHT_M * heightScale,
+      attireHex: AUDIENCE_ATTIRE_PALETTE[hAttire]!,
+      hairHex: AUDIENCE_HAIR_PALETTE[hHair]!,
+    });
+  }
+
+  return out;
+}
+
+function mergeNormalizedGeometries(
+  parts: ReadonlyArray<{
+    readonly geo: THREE.BufferGeometry;
+    readonly pos?: readonly [number, number, number];
+    readonly rot?: readonly [number, number, number];
+    readonly scl?: readonly [number, number, number];
+  }>,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const indices: number[] = [];
+  let vertexOffset = 0;
+
+  const mat = new THREE.Matrix4();
+  const quat = new THREE.Quaternion();
+  const euler = new THREE.Euler();
+  const posV = new THREE.Vector3();
+  const sclV = new THREE.Vector3();
+  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const normalMat = new THREE.Matrix3();
+
+  for (const part of parts) {
+    posV.set(part.pos?.[0] ?? 0, part.pos?.[1] ?? 0, part.pos?.[2] ?? 0);
+    euler.set(part.rot?.[0] ?? 0, part.rot?.[1] ?? 0, part.rot?.[2] ?? 0);
+    quat.setFromEuler(euler);
+    sclV.set(part.scl?.[0] ?? 1, part.scl?.[1] ?? 1, part.scl?.[2] ?? 1);
+    mat.compose(posV, quat, sclV);
+    normalMat.getNormalMatrix(mat);
+
+    const posAttr = part.geo.getAttribute('position');
+    const normAttr = part.geo.getAttribute('normal');
+    const idxAttr = part.geo.getIndex();
+
+    for (let i = 0; i < posAttr.count; i += 1) {
+      v.fromBufferAttribute(posAttr, i).applyMatrix4(mat);
+      positions.push(v.x, v.y, v.z);
+      n.fromBufferAttribute(normAttr, i).applyMatrix3(normalMat).normalize();
+      normals.push(n.x, n.y, n.z);
+    }
+
+    if (idxAttr) {
+      for (let i = 0; i < idxAttr.count; i += 1) {
+        indices.push(idxAttr.getX(i) + vertexOffset);
+      }
+    } else {
+      for (let i = 0; i < posAttr.count; i += 1) {
+        indices.push(i + vertexOffset);
+      }
+    }
+
+    vertexOffset += posAttr.count;
+    part.geo.dispose();
+  }
+
+  const merged = new THREE.BufferGeometry();
+  merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  merged.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  merged.setIndex(indices);
+  return merged;
+}
+
+function createSeatedAudienceGeometries(): {
+  readonly body: THREE.BufferGeometry;
+  readonly head: THREE.BufferGeometry;
+} {
+  // Contoured seated human silhouette: tapered torso + rounded shoulders + lap
+  const body = mergeNormalizedGeometries([
+    {
+      geo: new THREE.CylinderGeometry(0.142, 0.122, 0.44, 10),
+      pos: [0, 0.68, -0.055],
+      scl: [1.22, 1.0, 0.66],
+    },
+    {
+      geo: new THREE.SphereGeometry(0.162, 10, 8),
+      pos: [0, 0.89, -0.055],
+      scl: [1.26, 0.56, 0.64],
+    },
+    {
+      geo: new THREE.CylinderGeometry(0.13, 0.115, 0.24, 8),
+      pos: [0, 0.52, 0.055],
+      rot: [Math.PI / 2, 0, 0],
+      scl: [1.18, 1.0, 0.62],
+    },
+  ]);
+
+  // Neck + realistically proportioned ovoid head (crown = 1.264 m at scale 1.0)
+  const head = mergeNormalizedGeometries([
+    {
+      geo: new THREE.CylinderGeometry(0.044, 0.052, 0.11, 8),
+      pos: [0, 0.99, -0.042],
+    },
+    {
+      geo: new THREE.SphereGeometry(0.095, 12, 10),
+      pos: [0, 1.155, -0.035],
+      scl: [0.92, 1.15, 1.02],
+    },
+  ]);
+
+  body.userData.sharedAssetGeometry = true;
+  head.userData.sharedAssetGeometry = true;
+  return { body, head };
+}
+
 function disposeObjectTree(root: THREE.Object3D): void {
   const geometries = new Set<THREE.BufferGeometry>();
   const materials = new Set<THREE.Material>();
@@ -733,17 +958,31 @@ export class VenueSceneBuilder {
   private stageBeaconGroup: THREE.Group | null = null;
   private stageBeacons: StageBeaconRef[] = [];
 
-  // Seating instanced meshes & selection/compare visual halos
+  // Seating & seated audience instanced meshes + selection/compare visual halos
   private seatGroup: THREE.Group | null = null;
   private seatUpholsteryMesh: THREE.InstancedMesh | null = null;
   private seatWoodMesh: THREE.InstancedMesh | null = null;
   private seatMetalMesh: THREE.InstancedMesh | null = null;
   private fallbackSeatGeos: SeatAssetGeometries | null = null;
 
+  private audienceBodyMesh: THREE.InstancedMesh | null = null;
+  private audienceHeadMesh: THREE.InstancedMesh | null = null;
+  private audienceGeos: {
+    readonly body: THREE.BufferGeometry;
+    readonly head: THREE.BufferGeometry;
+  } | null = null;
+  private audienceBodyMat: THREE.MeshStandardMaterial | null = null;
+  private audienceHeadMat: THREE.MeshStandardMaterial | null = null;
+  private audienceInstanceToSeatIndex: number[] = [];
+  private crowdMode: CrowdMode = 'full';
+
   private seatIndexById = new Map<string, number>();
   private selectedHalo: THREE.Mesh | null = null;
   private compareAHalo: THREE.Mesh | null = null;
   private compareBHalo: THREE.Mesh | null = null;
+  private searchHighlightGroup: THREE.Group | null = null;
+  private searchHaloGeo: THREE.TorusGeometry | null = null;
+  private searchHaloMat: THREE.MeshBasicMaterial | null = null;
 
   // Live visual state
   private seatColorMode: SeatColorMode = 'architectural';
@@ -755,6 +994,7 @@ export class VenueSceneBuilder {
   private hoveredSeatId: string | null = null;
   private compareSeatAId: string | null = null;
   private compareSeatBId: string | null = null;
+  private highlightedSeatIds = new Set<string>();
   private soundSourceMode: SoundSourceMode = 'orchestra';
   private volumetricsEnabled = true;
   private audioEnergy = 0;
@@ -822,6 +1062,7 @@ export class VenueSceneBuilder {
     this.buildCanopy(venue, vRoot, this.materials);
     this.buildBalconies(venue, vRoot, this.materials);
     this.buildInstancedSeating(venue, vRoot, this.materials, gen);
+    this.buildSeatedAudience(venue, vRoot);
     this.buildSelectionHalos(vRoot);
 
     this.stageBeaconGroup = new THREE.Group();
@@ -2228,6 +2469,133 @@ export class VenueSceneBuilder {
     this.seatMetalMesh = null;
   }
 
+  private buildSeatedAudience(
+    venue: VenueDefinition,
+    parent: THREE.Group,
+  ): void {
+    this.disposeAudienceInstancedMeshes();
+
+    const count = venue.seats.length;
+    if (count === 0) return;
+
+    if (!this.audienceGeos) {
+      this.audienceGeos = createSeatedAudienceGeometries();
+    }
+    if (!this.audienceBodyMat) {
+      this.audienceBodyMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#ffffff'),
+        roughness: 0.86,
+        metalness: 0.04,
+      });
+      this.audienceBodyMat.userData.sharedVenueMaterial = true;
+    }
+    if (!this.audienceHeadMat) {
+      this.audienceHeadMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color('#ffffff'),
+        roughness: 0.72,
+        metalness: 0.06,
+      });
+      this.audienceHeadMat.userData.sharedVenueMaterial = true;
+    }
+
+    const bodyMesh = new THREE.InstancedMesh(
+      this.audienceGeos.body,
+      this.audienceBodyMat,
+      count,
+    );
+    bodyMesh.name = 'SeatedAudienceBodies';
+    bodyMesh.castShadow = count <= 3000;
+    bodyMesh.receiveShadow = true;
+    bodyMesh.userData.sharedAssetGeometry = true;
+
+    const headMesh = new THREE.InstancedMesh(
+      this.audienceGeos.head,
+      this.audienceHeadMat,
+      count,
+    );
+    headMesh.name = 'SeatedAudienceHeads';
+    headMesh.castShadow = count <= 3000;
+    headMesh.receiveShadow = true;
+    headMesh.userData.sharedAssetGeometry = true;
+
+    this.audienceBodyMesh = bodyMesh;
+    this.audienceHeadMesh = headMesh;
+    parent.add(bodyMesh);
+    parent.add(headMesh);
+
+    this.refreshAudienceInstances();
+  }
+
+  private disposeAudienceInstancedMeshes(): void {
+    for (const mesh of [this.audienceBodyMesh, this.audienceHeadMesh]) {
+      if (mesh) {
+        mesh.parent?.remove(mesh);
+        mesh.dispose();
+      }
+    }
+    this.audienceBodyMesh = null;
+    this.audienceHeadMesh = null;
+    this.audienceInstanceToSeatIndex = [];
+  }
+
+  private refreshAudienceInstances(): void {
+    if (!this.venue || !this.audienceBodyMesh || !this.audienceHeadMesh) {
+      return;
+    }
+
+    const isVisible = this.crowdMode !== 'empty';
+    this.audienceBodyMesh.visible = isVisible;
+    this.audienceHeadMesh.visible = isVisible;
+    if (!isVisible) {
+      this.audienceBodyMesh.count = 0;
+      this.audienceHeadMesh.count = 0;
+      this.audienceInstanceToSeatIndex = [];
+      return;
+    }
+
+    const placements = computeAudienceLayout(
+      this.venue,
+      this.crowdMode,
+      this.ticketingMap,
+      this.povHiddenSeatId,
+    );
+
+    const dummy = new THREE.Object3D();
+    const bodyCol = new THREE.Color();
+    const headCol = new THREE.Color();
+    const seatIndices: number[] = new Array(placements.length);
+
+    for (let i = 0; i < placements.length; i += 1) {
+      const p = placements[i]!;
+      seatIndices[i] = p.seatIndex;
+      dummy.position.set(p.x, p.y, p.z);
+      dummy.rotation.set(0, p.yawRad, 0);
+      dummy.scale.set(p.widthScale, p.heightScale, p.widthScale);
+      dummy.updateMatrix();
+      this.audienceBodyMesh.setMatrixAt(i, dummy.matrix);
+      this.audienceHeadMesh.setMatrixAt(i, dummy.matrix);
+
+      bodyCol.set(p.attireHex);
+      headCol.set(p.hairHex);
+      this.audienceBodyMesh.setColorAt(i, bodyCol);
+      this.audienceHeadMesh.setColorAt(i, headCol);
+    }
+
+    this.audienceInstanceToSeatIndex = seatIndices;
+    this.audienceBodyMesh.count = placements.length;
+    this.audienceHeadMesh.count = placements.length;
+    this.audienceBodyMesh.instanceMatrix.needsUpdate = true;
+    this.audienceHeadMesh.instanceMatrix.needsUpdate = true;
+    if (this.audienceBodyMesh.instanceColor) {
+      this.audienceBodyMesh.instanceColor.needsUpdate = true;
+    }
+    if (this.audienceHeadMesh.instanceColor) {
+      this.audienceHeadMesh.instanceColor.needsUpdate = true;
+    }
+    this.audienceBodyMesh.computeBoundingSphere();
+    this.audienceHeadMesh.computeBoundingSphere();
+  }
+
   private buildSelectionHalos(parent: THREE.Group): void {
     const createHalo = (hex: string, name: string): THREE.Mesh => {
       const mesh = new THREE.Mesh(
@@ -2250,6 +2618,11 @@ export class VenueSceneBuilder {
     this.selectedHalo = createHalo('#fde047', 'SelectedSeatHalo');
     this.compareAHalo = createHalo('#38bdf8', 'CompareSeatAHalo');
     this.compareBHalo = createHalo('#f472b6', 'CompareSeatBHalo');
+
+    const group = new THREE.Group();
+    group.name = 'SearchMatchHalos';
+    this.searchHighlightGroup = group;
+    parent.add(group);
   }
 
   private updateHaloPlacements(): void {
@@ -2278,16 +2651,70 @@ export class VenueSceneBuilder {
     positionHalo(this.selectedHalo, this.selectedSeatId);
     positionHalo(this.compareAHalo, this.compareSeatAId);
     positionHalo(this.compareBHalo, this.compareSeatBId);
+    this.updateSearchHighlightHalos();
+  }
+
+  private updateSearchHighlightHalos(): void {
+    const group = this.searchHighlightGroup;
+    if (!group) return;
+    while (group.children.length > 0) {
+      const child = group.children[0];
+      if (!child) break;
+      group.remove(child);
+    }
+    if (!this.venue || this.highlightedSeatIds.size === 0) return;
+
+    if (!this.searchHaloGeo) {
+      this.searchHaloGeo = new THREE.TorusGeometry(0.46, 0.052, 10, 28);
+      this.searchHaloGeo.userData.sharedAssetGeometry = true;
+    }
+    if (!this.searchHaloMat) {
+      this.searchHaloMat = new THREE.MeshBasicMaterial({
+        color: COLOR_SEARCH_MATCH.clone().multiplyScalar(1.5),
+        transparent: true,
+        opacity: 0.94,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.searchHaloMat.userData.sharedVenueMaterial = true;
+    }
+
+    for (const seatId of this.highlightedSeatIds) {
+      if (seatId === this.selectedSeatId || seatId === this.povHiddenSeatId) {
+        continue;
+      }
+      const idx = this.seatIndexById.get(seatId);
+      const seat = idx !== undefined ? this.venue.seats[idx] : undefined;
+      if (!seat) continue;
+
+      const halo = new THREE.Mesh(this.searchHaloGeo, this.searchHaloMat);
+      halo.rotation.x = Math.PI / 2;
+      halo.position.set(
+        seat.position.x,
+        seat.position.y + 1.18,
+        seat.position.z,
+      );
+      halo.userData.sharedAssetGeometry = true;
+      halo.userData.sharedVenueMaterial = true;
+      group.add(halo);
+    }
   }
 
   /**
-   * Hides selection/compare halos on the seat currently occupied in Seat POV
-   * so glowing additive rings never obstruct the eye-level stage sightline.
+   * Hides selection/compare halos and any seated audience occupant on the seat
+   * currently occupied in Seat POV so nothing blocks the eye-level sightline.
    */
   setPovOccupiedSeat(seatId: string | null): void {
     if (this.povHiddenSeatId === seatId) return;
     this.povHiddenSeatId = seatId;
     this.updateHaloPlacements();
+    this.refreshAudienceInstances();
+  }
+
+  setCrowdMode(mode: CrowdMode): void {
+    if (this.crowdMode === mode) return;
+    this.crowdMode = mode;
+    this.refreshAudienceInstances();
   }
 
   // ---------------------------------------------------------------------------
@@ -2322,6 +2749,21 @@ export class VenueSceneBuilder {
     this.updateHaloPlacements();
   }
 
+  setHighlightedSeats(seatIds: readonly string[]): void {
+    const prevIds = [...this.highlightedSeatIds];
+    this.highlightedSeatIds.clear();
+    for (const id of seatIds) {
+      if (this.seatIndexById.has(id)) {
+        this.highlightedSeatIds.add(id);
+      }
+    }
+    const dirty = new Set<string>([...prevIds, ...this.highlightedSeatIds]);
+    for (const id of dirty) {
+      this.recolorSingleSeat(id);
+    }
+    this.updateSearchHighlightHalos();
+  }
+
   setSeatColorMode(mode: SeatColorMode): void {
     this.seatColorMode = mode;
     this.recolorAllSeats();
@@ -2331,6 +2773,9 @@ export class VenueSceneBuilder {
     this.ticketingMap = eventMap;
     if (this.seatColorMode === 'availability') {
       this.recolorAllSeats();
+    }
+    if (this.crowdMode === 'tickets') {
+      this.refreshAudienceInstances();
     }
   }
 
@@ -2486,12 +2931,25 @@ export class VenueSceneBuilder {
     }
     this.ndcVec.set(ndcX, ndcY);
     this.raycaster.setFromCamera(this.ndcVec, camera);
-    const hits = this.raycaster.intersectObject(this.seatUpholsteryMesh, false);
+    const targets: THREE.Object3D[] = [this.seatUpholsteryMesh];
+    if (this.crowdMode !== 'empty') {
+      if (this.audienceBodyMesh) targets.push(this.audienceBodyMesh);
+      if (this.audienceHeadMesh) targets.push(this.audienceHeadMesh);
+    }
+    const hits = this.raycaster.intersectObjects(targets, false);
     const first = hits[0];
     if (!first || first.instanceId === undefined) {
       return null;
     }
-    return this.venue.seats[first.instanceId]?.id ?? null;
+    const seatIdx =
+      first.object === this.audienceBodyMesh ||
+      first.object === this.audienceHeadMesh
+        ? this.audienceInstanceToSeatIndex[first.instanceId]
+        : first.instanceId;
+    if (seatIdx === undefined) {
+      return null;
+    }
+    return this.venue.seats[seatIdx]?.id ?? null;
   }
 
   getSeatById(seatId: string): Seat | null {
@@ -2563,6 +3021,12 @@ export class VenueSceneBuilder {
     }
     if (this.compareBHalo?.visible) {
       this.compareBHalo.scale.setScalar(haloPulse);
+    }
+    if (this.searchHighlightGroup && this.searchHighlightGroup.children.length > 0) {
+      const searchPulse = 1 + Math.sin(elapsedSec * 4.6) * 0.1;
+      for (const child of this.searchHighlightGroup.children) {
+        child.scale.setScalar(searchPulse);
+      }
     }
   }
 
@@ -2640,6 +3104,9 @@ export class VenueSceneBuilder {
     if (seat.id === this.compareSeatBId) {
       return out.copy(COLOR_COMPARE_B);
     }
+    if (this.highlightedSeatIds.has(seat.id)) {
+      return out.copy(COLOR_SEARCH_MATCH);
+    }
 
     if (
       this.seatColorMode === 'availability' &&
@@ -2688,7 +3155,8 @@ export class VenueSceneBuilder {
     const isPriority =
       seat.id === this.selectedSeatId ||
       seat.id === this.compareSeatAId ||
-      seat.id === this.compareSeatBId;
+      seat.id === this.compareSeatBId ||
+      this.highlightedSeatIds.has(seat.id);
 
     // In availability/heatmap modes (or for selected/compare seats), tint the
     // visible chair backrest shell too so 3D seat states read crisply from behind!
@@ -2949,6 +3417,7 @@ export class VenueSceneBuilder {
 
   clearCurrentVenue(): void {
     this.disposeSeatInstancedMeshes();
+    this.disposeAudienceInstancedMeshes();
     this.clearStageBeacons();
 
     if (this.venueRoot) {
@@ -2977,6 +3446,8 @@ export class VenueSceneBuilder {
     this.selectedHalo = null;
     this.compareAHalo = null;
     this.compareBHalo = null;
+    this.searchHighlightGroup = null;
+    this.highlightedSeatIds.clear();
     this.povHiddenSeatId = null;
     this.venue = null;
     this.seatIndexById.clear();
@@ -2987,6 +3458,15 @@ export class VenueSceneBuilder {
     this.venueGeneration += 1;
     this.clearCurrentVenue();
 
+    if (this.searchHaloGeo) {
+      this.searchHaloGeo.dispose();
+      this.searchHaloGeo = null;
+    }
+    if (this.searchHaloMat) {
+      this.searchHaloMat.dispose();
+      this.searchHaloMat = null;
+    }
+
     this.assetCache.seatPromise = null;
     this.assetCache.pianoPromise = null;
     this.assetCache.lineArrayPromise = null;
@@ -2996,6 +3476,20 @@ export class VenueSceneBuilder {
       this.fallbackSeatGeos.woodShell.dispose();
       this.fallbackSeatGeos.metalFrame?.dispose();
       this.fallbackSeatGeos = null;
+    }
+
+    if (this.audienceGeos) {
+      this.audienceGeos.body.dispose();
+      this.audienceGeos.head.dispose();
+      this.audienceGeos = null;
+    }
+    if (this.audienceBodyMat) {
+      this.audienceBodyMat.dispose();
+      this.audienceBodyMat = null;
+    }
+    if (this.audienceHeadMat) {
+      this.audienceHeadMat.dispose();
+      this.audienceHeadMat = null;
     }
 
     if (this.assetCache.seatGeometries) {

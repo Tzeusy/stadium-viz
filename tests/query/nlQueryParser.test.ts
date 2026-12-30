@@ -10,6 +10,7 @@ import type {
 } from '../../src/adapters/ticketing/types';
 import {
   buildSuggestedQueries,
+  findSeatMatches,
   parseNaturalLanguageQuery,
   type QueryContext,
   type QueryTrackSummary,
@@ -1460,6 +1461,91 @@ describe('Natural-language seat & hall query parser (Esplanade + venue-agnostic)
       if (hugeSeat.type === 'not-found') {
         expect(hugeSeat.closestSeat?.id).toBe('ST-H-38');
       }
+
+      // Bare row+seat shorthand without tier prefix (e.g. "p27", "P-27", "row P-27", "row P27", "row H 19")
+      const bareP27 = parseNaturalLanguageQuery('p27', realEsplanadeCtx);
+      expect(bareP27.type).toBe('select-seat');
+      if (bareP27.type === 'select-seat') {
+        expect(bareP27.seat.row).toBe('P');
+        expect(bareP27.seat.number).toBe(27);
+        expect(bareP27.seat.id).toBe('ST-P-27');
+        expect(bareP27.matchedSeats.map((s) => s.id)).toEqual(['ST-P-27']);
+      }
+
+      for (const variant of ['P-27', 'row P-27', 'row P27', 'row P 27']) {
+        const res = parseNaturalLanguageQuery(variant, realEsplanadeCtx);
+        expect(res.type).toBe('select-seat');
+        if (res.type === 'select-seat') {
+          expect(res.seat.id).toBe('ST-P-27');
+        }
+      }
+
+      const bareRowWords = parseNaturalLanguageQuery('row H 19', realEsplanadeCtx);
+      expect(bareRowWords.type).toBe('select-seat');
+      if (bareRowWords.type === 'select-seat') {
+        expect(bareRowWords.seat.id).toBe('ST-H-19');
+      }
+
+      // Multi-tier bare shorthand ("b10") returns ALL matching seats across tiers (primary tier first)
+      const multiB10 = parseNaturalLanguageQuery('b10', realEsplanadeCtx);
+      expect(multiB10.type).toBe('select-seat');
+      if (multiB10.type === 'select-seat') {
+        expect(multiB10.seat.id).toBe('ST-B-10');
+        expect(multiB10.matchedSeats.length).toBeGreaterThanOrEqual(4);
+        const ids = new Set(multiB10.matchedSeats.map((s) => s.id));
+        expect(ids.has('ST-B-10')).toBe(true);
+        expect(ids.has('C1-C-B-10')).toBe(true);
+        expect(ids.has('C2-C-B-10')).toBe(true);
+        expect(ids.has('CH-B-10')).toBe(true);
+        expect(multiB10.summary).toContain('Highlighted');
+      }
+
+      // Live helper findSeatMatches returns all multi-tier matches and partial ID prefixes
+      const liveB10 = findSeatMatches('b10', realEsplanadeCtx.venue);
+      expect(liveB10.length).toBeGreaterThanOrEqual(4);
+      expect(liveB10[0]?.id).toBe('ST-B-10');
+      const livePrefix = findSeatMatches('ST-P-2', realEsplanadeCtx.venue);
+      expect(livePrefix.some((s) => s.id === 'ST-P-27')).toBe(true);
+
+      // Bare out-of-range row+seat gives helpful not-found + closestSeat
+      const bareOut = parseNaturalLanguageQuery('p99', realEsplanadeCtx);
+      expect(bareOut.type).toBe('not-found');
+      if (bareOut.type === 'not-found') {
+        expect(bareOut.closestSeat?.row).toBe('P');
+      }
+
+      // Bare compare with shorthands works seamlessly
+      const bareCmp = parseNaturalLanguageQuery('compare p27 and d14', realEsplanadeCtx);
+      expect(bareCmp.type).toBe('compare-seats');
+      if (bareCmp.type === 'compare-seats') {
+        expect(bareCmp.seatA.id).toBe('ST-P-27');
+        expect(bareCmp.seatB.id).toBe('ST-D-14');
+      }
+
+      // Tier short codes like "C1" and "go to C1" must not be hijacked as Row C Seat 1
+      expect(parseNaturalLanguageQuery('C1', realEsplanadeCtx).type).toBe('unknown');
+      expect(parseNaturalLanguageQuery('go to C1', realEsplanadeCtx).type).toBe('unknown');
+      // Explicit "seat C1" or "row C 1" still resolves Row C Seat 1 intentionally
+      const explicitSeatC1 = parseNaturalLanguageQuery('seat C1', realEsplanadeCtx);
+      expect(explicitSeatC1.type).toBe('select-seat');
+      if (explicitSeatC1.type === 'select-seat') {
+        expect(explicitSeatC1.seat.row).toBe('C');
+        expect(explicitSeatC1.seat.number).toBe(1);
+      }
+
+      // ISO acoustic metrics & non-seat compact tokens never misparse as seats
+      for (const nonSeat of ['c80', 'd50', 'rt60', 'lf80', 'no9', 'in 3', 'in3']) {
+        expect(parseNaturalLanguageQuery(nonSeat, realEsplanadeCtx).type).toBe('unknown');
+      }
+
+      // Dynamic venue-agnostic tier short-code protection works on synthetic venues too (e.g. T1)
+      const synthVenue = createSingaporeIndoorStadium();
+      const synthCtx: QueryContext = {
+        venue: synthVenue,
+        availableVenues: SAMPLE_VENUES,
+      };
+      const indoorTierCode = synthVenue.tiers[0]!.shortCode;
+      expect(parseNaturalLanguageQuery(indoorTierCode, synthCtx).type).not.toBe('select-seat');
     });
   });
 });

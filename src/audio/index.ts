@@ -14,6 +14,7 @@ export {
   synthesizeSpatialTrackStems,
   type InstrumentTimbre,
   type SpatialTrackMeta,
+  type SpatialTrackSourceKind,
   type SpatialTrackStemSpec,
   type SynthesizedSpatialTrack,
   type SynthesizedStemPcm,

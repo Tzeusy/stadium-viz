@@ -19,6 +19,8 @@ export type SeatColorMode =
   | 'availability'
   | 'acoustic-heatmap';
 
+export type CrowdMode = 'full' | 'tickets' | 'empty';
+
 export type AcousticHeatmapMetric = keyof Omit<SeatHeatmapScore, 'seatId'>;
 
 export type RendererBackendKind = 'webgpu' | 'webgl2';
@@ -34,8 +36,8 @@ export interface GraphicsSettings {
 
 export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = Object.freeze({
   quality: 'high',
-  enableAO: true,
-  enableMotionBlur: true,
+  enableAO: false,
+  enableMotionBlur: false,
   enableBloom: true,
   enableVolumetrics: true,
   reducedMotion: false,
@@ -84,9 +86,11 @@ export interface ViewportEngineContract {
   setVenue(venue: VenueDefinition): void;
   selectSeat(seatId: string | null, flyToPov?: boolean): void;
   setCompareSeats(seatAId: string | null, seatBId: string | null): void;
+  setHighlightedSeats(seatIds: readonly string[]): void;
   setCameraMode(mode: CameraMode): void;
   setFov(fovDeg: number): void;
   setSeatColorMode(mode: SeatColorMode): void;
+  setCrowdMode(mode: CrowdMode): void;
   setTicketingMap(eventMap: LiveEventSeatMap | null): void;
   setAcousticHeatmap(
     heatmap: VenueAcousticHeatmap | null,

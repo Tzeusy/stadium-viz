@@ -57,6 +57,7 @@ export interface SelectSeatIntent {
   readonly type: 'select-seat';
   readonly rawQuery: string;
   readonly seat: Seat;
+  readonly matchedSeats: readonly Seat[];
   readonly matchKind: 'exact-id' | 'shorthand' | 'fuzzy';
   readonly summary: string;
 }
@@ -185,6 +186,7 @@ type SeatResolutionOutcome =
   | {
       readonly status: 'found';
       readonly seat: Seat;
+      readonly matchedSeats: readonly Seat[];
       readonly matchKind: 'exact-id' | 'shorthand' | 'fuzzy';
     }
   | {
@@ -282,6 +284,41 @@ const GENERIC_TRACK_TOKENS = new Set([
   'suite',
   'symphony',
   'canon',
+]);
+
+const NON_SEAT_COMPACT_TOKENS = new Set([
+  'c80',
+  'd50',
+  'rt60',
+  'lf80',
+  't20',
+  't30',
+  'edt',
+  'itdg',
+  'drr',
+]);
+
+const NON_SEAT_TWO_LETTER_PREFIXES = new Set([
+  'as',
+  'at',
+  'by',
+  'do',
+  'go',
+  'if',
+  'in',
+  'is',
+  'it',
+  'me',
+  'my',
+  'no',
+  'of',
+  'on',
+  'op',
+  'or',
+  'so',
+  'to',
+  'up',
+  'we',
 ]);
 
 const VENUE_FILLER_WORDS = new Set([
@@ -791,14 +828,70 @@ function parseSeatParts(cleanedExpr: string): ParsedSeatParts | null {
     };
   }
 
+  // 6. Bare "Row <R> [Seat|#] <N>" without an area prefix:
+  //    e.g. "Row P 27", "Row P-27", "Row P27", "Row D Seat 14", "Row H"
+  const bareRowAlphaSeat = expr.match(
+    /^row\s+([a-z]{1,2})[- ]?(?:(?:seat|no\.?|#)\s*)?(-?\d+)$/i,
+  );
+  if (bareRowAlphaSeat) {
+    return {
+      areaQuery: '',
+      row: bareRowAlphaSeat[1]!.toUpperCase(),
+      number: Number.parseInt(bareRowAlphaSeat[2]!, 10),
+      looksLikeSeatSpec: true,
+    };
+  }
+  const bareRowNumSeat = expr.match(
+    /^row\s+(\d{1,3})\s+(?:(?:seat|no\.?|#)\s*)?(-?\d+)$/i,
+  );
+  if (bareRowNumSeat) {
+    return {
+      areaQuery: '',
+      row: bareRowNumSeat[1]!.toUpperCase(),
+      number: Number.parseInt(bareRowNumSeat[2]!, 10),
+      looksLikeSeatSpec: true,
+    };
+  }
+  const bareRowOnly = expr.match(/^row\s+([a-z]{1,3}|\d{1,3})$/i);
+  if (bareRowOnly) {
+    return {
+      areaQuery: '',
+      row: bareRowOnly[1]!.toUpperCase(),
+      number: null,
+      looksLikeSeatSpec: true,
+    };
+  }
+
+  // 7. Bare compact "<row><number>" or "<row>-<number>" without area prefix:
+  //    e.g. "p27", "P-27", "D14", "B10" (venue tier short codes are checked dynamically in Step 2b)
+  const bareCompact = expr.match(/^([a-z]{1,2})[- ]?(-?\d+)$/i);
+  if (bareCompact) {
+    const rowLower = bareCompact[1]!.toLowerCase();
+    const compactNorm = `${rowLower}${bareCompact[2]!}`;
+    if (
+      NON_SEAT_COMPACT_TOKENS.has(compactNorm) ||
+      NON_SEAT_TWO_LETTER_PREFIXES.has(rowLower)
+    ) {
+      return null;
+    }
+    return {
+      areaQuery: '',
+      row: bareCompact[1]!.toUpperCase(),
+      number: Number.parseInt(bareCompact[2]!, 10),
+      looksLikeSeatSpec: !expr.includes(' '),
+    };
+  }
+
   return null;
 }
 
 function stripSeatLeadIn(raw: string): {
   readonly cleaned: string;
   readonly hadExplicitSeatVerb: boolean;
+  readonly hadExplicitSeatKeyword: boolean;
 } {
   const trimmed = normalizeWhitespace(raw).replace(/[?!.;,]+$/g, '').trim();
+  const hadExplicitSeatKeyword = /\b(?:seat|row)\b/i.test(trimmed);
   const match = trimmed.match(
     /^(?:(?:go\s+to|jump\s+to|select|find|show|view(?:\s+from)?|sit(?:\s+(?:in|at))?|move\s+to|fly\s+to|focus(?:\s+on)?)\s+(?:seat\s+)?|seat\s+)(.+)$/i,
   );
@@ -806,9 +899,14 @@ function stripSeatLeadIn(raw: string): {
     return {
       cleaned: match[1]!.replace(/[?!.;,]+$/g, '').trim(),
       hadExplicitSeatVerb: true,
+      hadExplicitSeatKeyword,
     };
   }
-  return { cleaned: trimmed, hadExplicitSeatVerb: false };
+  return {
+    cleaned: trimmed,
+    hadExplicitSeatVerb: false,
+    hadExplicitSeatKeyword,
+  };
 }
 
 function resolveSeatExpression(
@@ -816,7 +914,8 @@ function resolveSeatExpression(
   venue: VenueDefinition,
   treatUnresolvedAsNotFound = false,
 ): SeatResolutionOutcome {
-  const { cleaned, hadExplicitSeatVerb } = stripSeatLeadIn(rawExpr);
+  const { cleaned, hadExplicitSeatVerb, hadExplicitSeatKeyword } =
+    stripSeatLeadIn(rawExpr);
   if (!cleaned) return { status: 'no-match' };
 
   const upperExact = cleaned.toUpperCase();
@@ -825,12 +924,12 @@ function resolveSeatExpression(
   // Step 1: Exact or canonical seat ID lookup
   for (const seat of venue.seats) {
     if (seat.id.toUpperCase() === upperExact) {
-      return { status: 'found', seat, matchKind: 'exact-id' };
+      return { status: 'found', seat, matchedSeats: [seat], matchKind: 'exact-id' };
     }
   }
   for (const seat of venue.seats) {
     if (normalizeSeatId(seat.id) === canonical) {
-      return { status: 'found', seat, matchKind: 'exact-id' };
+      return { status: 'found', seat, matchedSeats: [seat], matchKind: 'exact-id' };
     }
   }
 
@@ -842,6 +941,115 @@ function resolveSeatExpression(
       return {
         status: 'not-found',
         reason: `No seat matching "${cleaned}" was found in ${venue.name}.`,
+        closestSeat: null,
+      };
+    }
+    return { status: 'no-match' };
+  }
+
+  // Step 2b: Bare row+seat shorthand without a tier/section prefix (e.g. "p27", "B10", "row H 19")
+  if (parts.areaQuery === '') {
+    // Dynamically protect any venue tier short code (e.g. "C1", "T1", "LB1") unless
+    // the user explicitly qualified with "seat" or "row"
+    const matchesTierShortCode = venue.tiers.some(
+      (t) => t.shortCode.toLowerCase() === cleaned.toLowerCase(),
+    );
+    if (matchesTierShortCode && !hadExplicitSeatKeyword) {
+      return { status: 'no-match' };
+    }
+
+    const rowUpper = parts.row.toUpperCase();
+    const primaryTier = findPrimaryTierInVenue(venue);
+    const tierOrder = [...venue.tiers].sort((a, b) => {
+      if (primaryTier && a.id === primaryTier.id) return -1;
+      if (primaryTier && b.id === primaryTier.id) return 1;
+      return a.levelIndex - b.levelIndex;
+    });
+
+    // Collect EVERY matching seat across all tiers & sections (primary tier first)
+    if (parts.number !== null) {
+      const allMatched: Seat[] = [];
+      for (const tier of tierOrder) {
+        const tierMatches = venue.seats.filter(
+          (s) =>
+            s.tierId === tier.id &&
+            s.row.toUpperCase() === rowUpper &&
+            s.number === parts.number,
+        );
+        if (tierMatches.length > 0) {
+          const sortedTier = [...tierMatches].sort(
+            (a, b) =>
+              Math.abs(a.position.x) - Math.abs(b.position.x) ||
+              a.id.localeCompare(b.id),
+          );
+          allMatched.push(...sortedTier);
+        }
+      }
+      if (allMatched.length > 0) {
+        return {
+          status: 'found',
+          seat: allMatched[0]!,
+          matchedSeats: allMatched,
+          matchKind: 'shorthand',
+        };
+      }
+    }
+
+    // Otherwise check whether the row exists anywhere in the venue
+    const allRowSeats = venue.seats.filter(
+      (s) => s.row.toUpperCase() === rowUpper,
+    );
+    if (allRowSeats.length > 0) {
+      const preferredTier = tierOrder.find((t) =>
+        allRowSeats.some((s) => s.tierId === t.id),
+      );
+      const scopedRowSeats = preferredTier
+        ? allRowSeats.filter((s) => s.tierId === preferredTier.id)
+        : allRowSeats;
+
+      if (parts.number === null) {
+        // Return center seat of every tier that contains this row
+        const rowRepresentatives: Seat[] = [];
+        for (const tier of tierOrder) {
+          const inTier = allRowSeats.filter((s) => s.tierId === tier.id);
+          const rep = pickBestCenteredSeat(inTier);
+          if (rep) rowRepresentatives.push(rep);
+        }
+        const primaryRep = rowRepresentatives[0] ?? pickBestCenteredSeat(scopedRowSeats);
+        if (primaryRep) {
+          return {
+            status: 'found',
+            seat: primaryRep,
+            matchedSeats:
+              rowRepresentatives.length > 0 ? rowRepresentatives : [primaryRep],
+            matchKind: 'fuzzy',
+          };
+        }
+      } else {
+        let minNum = Number.POSITIVE_INFINITY;
+        let maxNum = Number.NEGATIVE_INFINITY;
+        for (const s of scopedRowSeats) {
+          if (s.number < minNum) minNum = s.number;
+          if (s.number > maxNum) maxNum = s.number;
+        }
+        const closestSeat = pickClosestNumberSeat(scopedRowSeats, parts.number);
+        const areaLabel = preferredTier?.name ?? venue.name;
+        return {
+          status: 'not-found',
+          reason: `Seat ${parts.number} is out of range for ${areaLabel} Row ${parts.row} (valid seats: ${minNum}–${maxNum}).`,
+          closestSeat,
+        };
+      }
+    }
+
+    if (
+      hadExplicitSeatKeyword ||
+      treatUnresolvedAsNotFound ||
+      parts.looksLikeSeatSpec
+    ) {
+      return {
+        status: 'not-found',
+        reason: `Row ${parts.row} was not found in ${venue.name}.`,
         closestSeat: null,
       };
     }
@@ -890,7 +1098,12 @@ function resolveSeatExpression(
         closestSeat: null,
       };
     }
-    return { status: 'found', seat: centerSeat, matchKind: 'fuzzy' };
+    return {
+      status: 'found',
+      seat: centerSeat,
+      matchedSeats: [centerSeat],
+      matchKind: 'fuzzy',
+    };
   }
 
   const exactNumSeats = rowSeats.filter((s) => s.number === parts.number);
@@ -909,12 +1122,69 @@ function resolveSeatExpression(
     };
   }
 
-  const chosen = pickBestCenteredSeat(exactNumSeats)!;
+  const sortedExact = [...exactNumSeats].sort(
+    (a, b) =>
+      Math.abs(a.position.x) - Math.abs(b.position.x) ||
+      a.id.localeCompare(b.id),
+  );
   return {
     status: 'found',
-    seat: chosen,
+    seat: sortedExact[0]!,
+    matchedSeats: sortedExact,
     matchKind: area.exact ? 'shorthand' : 'fuzzy',
   };
+}
+
+/**
+ * Pure live-search helper returning all matching seats for a seat query
+ * (exact ID, bare row+seat shorthand across all tiers, or area + row + seat).
+ * Safe to invoke on every keystroke in Ctrl+K without side effects.
+ */
+export function findSeatMatches(
+  rawQuery: string,
+  venue: VenueDefinition,
+  maxResults = 16,
+): readonly Seat[] {
+  const trimmed = normalizeWhitespace(rawQuery);
+  if (trimmed.length < 2) return [];
+
+  const results: Seat[] = [];
+  const seen = new Set<string>();
+  const push = (seat: Seat): void => {
+    if (seen.has(seat.id) || results.length >= maxResults) return;
+    seen.add(seat.id);
+    results.push(seat);
+  };
+
+  const outcome = resolveSeatExpression(trimmed, venue, false);
+  if (outcome.status === 'found') {
+    for (const seat of outcome.matchedSeats) {
+      push(seat);
+    }
+  }
+
+  // Also include raw seat-ID prefix matches when typing a hyphenated ID (e.g. "ST-P-2" -> ST-P-02, ST-P-20..29)
+  if (
+    results.length < maxResults &&
+    trimmed.includes('-') &&
+    /^[a-z0-9-]+$/i.test(trimmed)
+  ) {
+    const upperPrefix = trimmed.toUpperCase();
+    const canonPrefix = normalizeSeatId(trimmed);
+    if (canonPrefix.length >= 3) {
+      for (const seat of venue.seats) {
+        if (
+          seat.id.toUpperCase().startsWith(upperPrefix) ||
+          normalizeSeatId(seat.id).startsWith(canonPrefix)
+        ) {
+          push(seat);
+          if (results.length >= maxResults) break;
+        }
+      }
+    }
+  }
+
+  return results;
 }
 
 function findPrimaryTierInVenue(venue: VenueDefinition): VenueTierMeta | null {
@@ -2623,12 +2893,18 @@ export function parseNaturalLanguageQuery(
   // 9. Single seat lookup (exact ID, shorthand, or fuzzy tier/section + row + seat)
   const seatOutcome = resolveSeatExpression(rawQuery, ctx.venue, false);
   if (seatOutcome.status === 'found') {
+    const count = seatOutcome.matchedSeats.length;
+    const summary =
+      count > 1
+        ? `Highlighted ${count} seats matching "${normalizeWhitespace(rawQuery)}" — showing ${seatOutcome.seat.label} (${seatOutcome.seat.id}).`
+        : `Selected ${seatOutcome.seat.label} (${seatOutcome.seat.id}).`;
     return {
       type: 'select-seat',
       rawQuery,
       seat: seatOutcome.seat,
+      matchedSeats: seatOutcome.matchedSeats,
       matchKind: seatOutcome.matchKind,
-      summary: `Selected ${seatOutcome.seat.label} (${seatOutcome.seat.id}).`,
+      summary,
     };
   }
   if (seatOutcome.status === 'not-found') {

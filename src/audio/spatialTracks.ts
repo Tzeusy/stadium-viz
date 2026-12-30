@@ -23,6 +23,10 @@ export interface SpatialTrackStemSpec {
   readonly colorHex: string;
 }
 
+export type SpatialTrackSourceKind =
+  | 'multi-stem-synth'
+  | 'public-domain-recording';
+
 export interface SpatialTrackMeta {
   readonly id: string;
   readonly title: string;
@@ -31,6 +35,9 @@ export interface SpatialTrackMeta {
   readonly description: string;
   readonly recommendedPresetKind: 'chamber' | 'symphonic' | 'amplified';
   readonly durationSec: number;
+  readonly sourceKind: SpatialTrackSourceKind;
+  /** Optional relative URL to a lazy-loaded full-length public-domain recording. */
+  readonly audioUrl?: string;
   readonly stems: readonly SpatialTrackStemSpec[];
 }
 
@@ -57,6 +64,50 @@ interface NoteEvent {
 
 export const PUBLIC_DOMAIN_SPATIAL_TRACKS: readonly SpatialTrackMeta[] = [
   {
+    id: 'dvorak-new-world-iv',
+    title: 'Symphony No. 9 "New World" — IV. Finale',
+    composer: 'Antonín Dvořák · Musopen Symphony (1893)',
+    license: 'Public Domain',
+    description:
+      'Complete 11:42 real symphony orchestra recording (Public Domain, Musopen Symphony) convolved live through the selected seat acoustics with zero cutoff.',
+    recommendedPresetKind: 'symphonic',
+    durationSec: 702.9,
+    sourceKind: 'public-domain-recording',
+    audioUrl: './audio/dvorak-new-world-iv.mp3',
+    stems: [
+      {
+        id: 'dvorak-orchestra-stage',
+        label: 'Full Symphony Orchestra (Center Stage)',
+        instrument: 'brass',
+        stagePosNorm: { xNorm: 0.0, zNorm: 0.44, yOffsetM: 1.15 },
+        directivityExponent: 0.65,
+        colorHex: '#f5b041',
+      },
+    ],
+  },
+  {
+    id: 'holst-mars',
+    title: 'The Planets — I. Mars, Bringer of War',
+    composer: 'Gustav Holst · Full Orchestra (1914)',
+    license: 'Public Domain',
+    description:
+      'Complete 7:57 real orchestral performance (Public Domain) showcasing colossal brass crescendos, low-frequency timpani bloom, and dynamic hall impact.',
+    recommendedPresetKind: 'symphonic',
+    durationSec: 477.5,
+    sourceKind: 'public-domain-recording',
+    audioUrl: './audio/holst-mars.mp3',
+    stems: [
+      {
+        id: 'holst-orchestra-stage',
+        label: 'Full Symphony Orchestra (Center Stage)',
+        instrument: 'brass',
+        stagePosNorm: { xNorm: 0.0, zNorm: 0.48, yOffsetM: 1.2 },
+        directivityExponent: 0.7,
+        colorHex: '#ec7063',
+      },
+    ],
+  },
+  {
     id: 'pachelbel-canon',
     title: 'Canon in D Major',
     composer: 'Johann Pachelbel (c. 1680)',
@@ -65,6 +116,7 @@ export const PUBLIC_DOMAIN_SPATIAL_TRACKS: readonly SpatialTrackMeta[] = [
       '4 spatially separated Baroque string stems across the stage — hear Violin I on stage-left and Basso Continuo Cello on stage-right shift as you move seats.',
     recommendedPresetKind: 'chamber',
     durationSec: 12.8,
+    sourceKind: 'multi-stem-synth',
     stems: [
       {
         id: 'canon-violin-1',
@@ -109,6 +161,7 @@ export const PUBLIC_DOMAIN_SPATIAL_TRACKS: readonly SpatialTrackMeta[] = [
       '5 full-orchestra stems placed across depth & width (Violins, Woodwinds, Cellos, Brass, Upstage Timpani) to audition orchestral blend and hall RT60.',
     recommendedPresetKind: 'symphonic',
     durationSec: 12.8,
+    sourceKind: 'multi-stem-synth',
     stems: [
       {
         id: 'ode-strings-l',
@@ -161,6 +214,7 @@ export const PUBLIC_DOMAIN_SPATIAL_TRACKS: readonly SpatialTrackMeta[] = [
       'Solo cello positioned downstage-center for crisp evaluation of canopy early reflections, intimacy (ITDG), and tonal warmth.',
     recommendedPresetKind: 'chamber',
     durationSec: 12.0,
+    sourceKind: 'multi-stem-synth',
     stems: [
       {
         id: 'bach-solo-cello',
@@ -181,6 +235,7 @@ export const PUBLIC_DOMAIN_SPATIAL_TRACKS: readonly SpatialTrackMeta[] = [
       'Spacious sustained grand piano chords (stage-left) paired with solo flute (stage-right) — exposes RT60 bloom and under-balcony treble shading.',
     recommendedPresetKind: 'chamber',
     durationSec: 14.4,
+    sourceKind: 'multi-stem-synth',
     stems: [
       {
         id: 'satie-piano',
@@ -588,6 +643,11 @@ export function synthesizeSpatialTrackStems(
   const meta = getSpatialTrackById(trackId);
   if (!meta) {
     throw new Error(`Unknown public-domain spatial track "${trackId}".`);
+  }
+  if (meta.sourceKind === 'public-domain-recording') {
+    throw new Error(
+      `Track "${trackId}" is a full-length audio recording; load via SpatialAudioEngine.loadSpatialTrack().`,
+    );
   }
 
   const lengthSamples = Math.max(

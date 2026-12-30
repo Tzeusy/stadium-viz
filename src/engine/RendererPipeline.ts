@@ -134,6 +134,8 @@ export class RendererPipeline {
     renderer.domElement.style.touchAction = 'none';
     container.appendChild(renderer.domElement);
 
+    // Set PMREM IBL and build the active RenderPipeline ONCE before Frame 1 so
+    // materials never undergo double shader compilation across Frames 1 and 2
     this.applyProceduralEnvironment(renderer, scene);
     this.rebuildPipeline();
   }
@@ -142,9 +144,11 @@ export class RendererPipeline {
     renderer: THREE.WebGPURenderer,
     scene: THREE.Scene,
   ): void {
+    let pmrem: THREE.PMREMGenerator | null = null;
+    let probeScene: THREE.Scene | null = null;
     try {
-      const pmrem = new THREE.PMREMGenerator(renderer);
-      const probeScene = new THREE.Scene();
+      pmrem = new THREE.PMREMGenerator(renderer);
+      probeScene = new THREE.Scene();
       probeScene.background = new THREE.Color('#141720');
 
       const warmCeilingPanel = new THREE.Mesh(
@@ -195,23 +199,29 @@ export class RendererPipeline {
       sideWarmR.rotation.y = -Math.PI / 2;
       probeScene.add(sideWarmR);
 
+      if (this.envRenderTarget) {
+        this.envRenderTarget.dispose();
+        this.envRenderTarget = null;
+      }
       this.envRenderTarget = pmrem.fromScene(probeScene, 0.04);
       scene.environment = this.envRenderTarget.texture;
       scene.environmentIntensity = 0.72;
-
-      probeScene.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          if (Array.isArray(obj.material)) {
-            for (const m of obj.material) m.dispose();
-          } else {
-            obj.material.dispose();
-          }
-        }
-      });
-      pmrem.dispose();
     } catch {
       // Optional specular IBL enhancement; continue cleanly if PMREM fails
+    } finally {
+      if (probeScene) {
+        probeScene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.geometry.dispose();
+            if (Array.isArray(obj.material)) {
+              for (const m of obj.material) m.dispose();
+            } else {
+              obj.material.dispose();
+            }
+          }
+        });
+      }
+      pmrem?.dispose();
     }
   }
 

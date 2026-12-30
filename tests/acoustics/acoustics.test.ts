@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createEsplanadeConcertHall } from '../../src/venues/esplanadeConcertHall';
 import { buildSeatIndex } from '../../src/venues/registry';
 import type { VenueDefinition } from '../../src/venues/types';
@@ -627,7 +627,20 @@ describe('Venue-agnostic acoustic ray tracer, ISO 3382-1 analysis, and spatial a
     expect(energy(rirR.left)).toBeGreaterThan(energy(rirR.right));
 
     // Positioned stems flip L/R when moving from center stalls to Choir Stalls behind the orchestra!
-    const canon = PUBLIC_DOMAIN_SPATIAL_TRACKS[0]!;
+    const canon = PUBLIC_DOMAIN_SPATIAL_TRACKS.find(
+      (t) => t.id === 'pachelbel-canon',
+    )!;
+    expect(canon).toBeDefined();
+
+    // Full-length public-domain orchestral recordings are registered with > 7 min duration
+    const recordings = PUBLIC_DOMAIN_SPATIAL_TRACKS.filter(
+      (t) => t.sourceKind === 'public-domain-recording',
+    );
+    expect(recordings.length).toBeGreaterThanOrEqual(2);
+    for (const rec of recordings) {
+      expect(rec.durationSec).toBeGreaterThan(400);
+      expect(rec.audioUrl?.startsWith('./audio/')).toBe(true);
+    }
     const violinSrc = resolveStemSoundSource(canon.stems[0]!, venue.stage, 4); // stage-left (-x)
     const celloSrc = resolveStemSoundSource(canon.stems[3]!, venue.stage, 4); // stage-right (+x)
     const violinFront = synthesizeBinauralRir(
@@ -677,16 +690,21 @@ describe('Venue-agnostic acoustic ray tracer, ISO 3382-1 analysis, and spatial a
     const shortDry = generateDryConcertSample(44100, 0.5);
     expect(shortDry.durationSec).toBeCloseTo(shortDry.left.length / 44100, 5);
 
-    // Public-domain multi-stem tracks synthesize cleanly with normalized stage sources
-    expect(PUBLIC_DOMAIN_SPATIAL_TRACKS.length).toBeGreaterThanOrEqual(4);
+    // Public-domain tracks: multi-stem works synthesize cleanly; full orchestral recordings expose valid URLs
+    expect(PUBLIC_DOMAIN_SPATIAL_TRACKS.length).toBeGreaterThanOrEqual(6);
     for (const track of PUBLIC_DOMAIN_SPATIAL_TRACKS) {
-      const synth = synthesizeSpatialTrackStems(track.id, 22050);
-      expect(synth.stems.length).toBe(track.stems.length);
       for (const stemSpec of track.stems) {
         const src = resolveStemSoundSource(stemSpec, venue.stage, track.stems.length);
         const dirLen = Math.hypot(src.direction.x, src.direction.y, src.direction.z);
         expect(dirLen).toBeCloseTo(1.0, 5);
       }
+      if (track.sourceKind === 'public-domain-recording') {
+        expect(track.audioUrl).toBeTruthy();
+        expect(() => synthesizeSpatialTrackStems(track.id, 22050)).toThrow();
+        continue;
+      }
+      const synth = synthesizeSpatialTrackStems(track.id, 22050);
+      expect(synth.stems.length).toBe(track.stems.length);
       for (const stemPcm of synth.stems) {
         let p = 0;
         for (let i = 0; i < stemPcm.pcm.length; i++) {
@@ -701,7 +719,9 @@ describe('Venue-agnostic acoustic ray tracer, ISO 3382-1 analysis, and spatial a
 
   it('AcousticSimulationClient handles sync fallback, multi-stem RIRs, unknown IDs, and disposal cleanly', async () => {
     const client = new AcousticSimulationClient(false);
-    const canon = PUBLIC_DOMAIN_SPATIAL_TRACKS[0]!;
+    const canon = PUBLIC_DOMAIN_SPATIAL_TRACKS.find(
+      (t) => t.id === 'pachelbel-canon',
+    )!;
     const stems = canon.stems.map((s) => ({
       stemId: s.id,
       source: resolveStemSoundSource(s, venue.stage, canon.stems.length),
@@ -767,6 +787,104 @@ describe('Venue-agnostic acoustic ray tracer, ISO 3382-1 analysis, and spatial a
     engine.dispose();
     expect(fake.getClosed()).toBe(true);
     expect(() => engine.loadBuiltInDemoTrack()).toThrow(/disposed/);
+  });
+
+  it('SpatialAudioEngine.loadSpatialTrack deduplicates in-flight fetches, caps PCM cache to 1 recording, and handles errors/disposal', async () => {
+    const fake = createFakeAudioContext();
+    const engine = new SpatialAudioEngine(() => fake.ctx);
+    const fetchCalls: string[] = [];
+    const deferred = { release: () => {} };
+    let mode: 'ok' | 'deferred' | '404' = 'ok';
+
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      fetchCalls.push(url);
+      if (mode === '404') {
+        return {
+          ok: false,
+          status: 404,
+          async arrayBuffer() {
+            return new ArrayBuffer(0);
+          },
+        } as unknown as Response;
+      }
+      if (mode === 'deferred') {
+        await new Promise<void>((resolve) => {
+          deferred.release = resolve;
+        });
+      }
+      return {
+        ok: true,
+        status: 200,
+        async arrayBuffer() {
+          return new ArrayBuffer(16);
+        },
+      } as unknown as Response;
+    });
+
+    vi.stubGlobal('fetch', mockFetch);
+    try {
+      // 1. Multi-stem dry synth delegates synchronously with zero fetch calls
+      const canonInfo = await engine.loadSpatialTrack('pachelbel-canon');
+      expect(canonInfo.id).toBe('pachelbel-canon');
+      expect(canonInfo.isMultiStem).toBe(true);
+      expect(fetchCalls.length).toBe(0);
+
+      // 2. Full-length recording lazy-fetches once and caches on repeat load
+      const dvorak1 = await engine.loadSpatialTrack('dvorak-new-world-iv');
+      expect(dvorak1.id).toBe('dvorak-new-world-iv');
+      expect(fetchCalls.length).toBe(1);
+      const dvorak2 = await engine.loadSpatialTrack('dvorak-new-world-iv');
+      expect(dvorak2.id).toBe('dvorak-new-world-iv');
+      expect(fetchCalls.length).toBe(1);
+
+      // 3. Parallel loads of same recording deduplicate to 1 fetch; older request superseded
+      mode = 'deferred';
+      const p1 = engine.loadSpatialTrack('holst-mars');
+      const p2 = engine.loadSpatialTrack('holst-mars');
+      expect(fetchCalls.length).toBe(2);
+      deferred.release();
+      await expect(p1).rejects.toThrow(/superseded/i);
+      const holstInfo = await p2;
+      expect(holstInfo.id).toBe('holst-mars');
+
+      // 4. Cache capped at 1 recording: switching back to Dvorak re-fetches cleanly
+      mode = 'ok';
+      await engine.loadSpatialTrack('dvorak-new-world-iv');
+      expect(fetchCalls.length).toBe(3);
+
+      // 4b. Rapid A -> synth -> A aborts prior A fetch synchronously & starts fresh A load
+      mode = 'deferred';
+      const staleA = engine.loadSpatialTrack('holst-mars');
+      expect(fetchCalls.length).toBe(4);
+      engine.loadPublicDomainTrack('pachelbel-canon');
+      mode = 'ok';
+      const freshA = await engine.loadSpatialTrack('holst-mars');
+      expect(freshA.id).toBe('holst-mars');
+      expect(fetchCalls.length).toBe(5);
+      deferred.release();
+      await expect(staleA).rejects.toThrow(/superseded/i);
+
+      // 5. HTTP error surfaces informative message (requesting uncached track)
+      mode = '404';
+      await expect(
+        engine.loadSpatialTrack('dvorak-new-world-iv'),
+      ).rejects.toThrow(/HTTP 404/);
+
+      // 6. Unknown track ID fails cleanly
+      await expect(engine.loadSpatialTrack('no-such-track')).rejects.toThrow(
+        /Unknown public-domain/,
+      );
+
+      // 7. Mid-load dispose aborts cleanly
+      mode = 'deferred';
+      const midDispose = engine.loadSpatialTrack('dvorak-new-world-iv');
+      engine.dispose();
+      deferred.release();
+      await expect(midDispose).rejects.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('computes a venue-wide acoustic heatmap where prime mid-stalls outscores rear upper corner', () => {

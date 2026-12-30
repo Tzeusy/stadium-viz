@@ -22,8 +22,8 @@ const PRESET_MAP: Readonly<Record<PresetId, Partial<GraphicsSettings>>> = {
   },
   high: {
     quality: 'high',
-    enableAO: true,
-    enableMotionBlur: true,
+    enableAO: false,
+    enableMotionBlur: false,
     enableBloom: true,
     enableVolumetrics: true,
   },
@@ -48,8 +48,8 @@ function resolveActivePreset(settings: GraphicsSettings): PresetId | null {
   }
   if (
     settings.quality === 'high' &&
-    settings.enableAO &&
-    settings.enableMotionBlur &&
+    !settings.enableAO &&
+    !settings.enableMotionBlur &&
     settings.enableBloom &&
     settings.enableVolumetrics
   ) {

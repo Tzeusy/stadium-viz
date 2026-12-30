@@ -1,5 +1,6 @@
 export {
   buildSuggestedQueries,
+  findSeatMatches,
   parseNaturalLanguageQuery,
   type AcousticAdjustmentPatch,
   type AdjustAcousticsIntent,

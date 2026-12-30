@@ -11,6 +11,7 @@ import {
   type AcousticHeatmapMetric,
   type AcousticVisualState,
   type CameraMode,
+  type CrowdMode,
   type GraphicsSettings,
   type RendererTelemetry,
   type SeatColorMode,
@@ -118,6 +119,7 @@ export class VenueViewportEngine implements ViewportEngineContract {
           this.sceneBuilder.setPovOccupiedSeat(
             mode === 'seat-pov' ? this.selectedSeatId : null,
           );
+          this.rayOverlay.setCameraMode(mode);
           this.callbacks.onCameraModeChange?.(mode);
         },
       });
@@ -151,6 +153,8 @@ export class VenueViewportEngine implements ViewportEngineContract {
     this.sceneBuilder.setHoveredSeat(null);
     this.sceneBuilder.setSelectedSeat(null);
     this.sceneBuilder.setCompareSeats(null, null);
+    this.sceneBuilder.setHighlightedSeats([]);
+    this.rayOverlay.setCameraMode('overview');
     this.rayOverlay.setRays([]);
 
     this.sceneBuilder.buildVenue(venue, this.scene);
@@ -181,9 +185,11 @@ export class VenueViewportEngine implements ViewportEngineContract {
     if (seat) {
       if (flyToPov || this.cameraRig.activeMode === 'seat-pov') {
         this.sceneBuilder.setPovOccupiedSeat(seatId);
+        this.rayOverlay.setCameraMode('seat-pov');
         this.cameraRig.flyToSeat(seat, true);
       } else {
         this.sceneBuilder.setPovOccupiedSeat(null);
+        this.rayOverlay.setCameraMode('overview');
         this.cameraRig.flyToSeat(seat, false);
       }
     }
@@ -194,6 +200,11 @@ export class VenueViewportEngine implements ViewportEngineContract {
     this.sceneBuilder.setCompareSeats(seatAId, seatBId);
   }
 
+  setHighlightedSeats(seatIds: readonly string[]): void {
+    if (this.disposed) return;
+    this.sceneBuilder.setHighlightedSeats(seatIds);
+  }
+
   setCameraMode(mode: CameraMode): void {
     if (this.disposed) return;
     if (mode === 'seat-pov' && this.venue) {
@@ -202,11 +213,15 @@ export class VenueViewportEngine implements ViewportEngineContract {
         (targetId ? this.sceneBuilder.getSeatById(targetId) : null) ??
         this.venue.seats[0] ??
         null;
-      this.sceneBuilder.setPovOccupiedSeat(targetSeat?.id ?? null);
+      this.selectedSeatId = targetSeat?.id ?? null;
+      this.sceneBuilder.setSelectedSeat(this.selectedSeatId);
+      this.sceneBuilder.setPovOccupiedSeat(this.selectedSeatId);
+      this.rayOverlay.setCameraMode(mode);
       this.cameraRig.setMode(mode, targetSeat);
       return;
     }
     this.sceneBuilder.setPovOccupiedSeat(null);
+    this.rayOverlay.setCameraMode(mode);
     this.cameraRig.setMode(mode);
   }
 
@@ -218,6 +233,11 @@ export class VenueViewportEngine implements ViewportEngineContract {
   setSeatColorMode(mode: SeatColorMode): void {
     if (this.disposed) return;
     this.sceneBuilder.setSeatColorMode(mode);
+  }
+
+  setCrowdMode(mode: CrowdMode): void {
+    if (this.disposed) return;
+    this.sceneBuilder.setCrowdMode(mode);
   }
 
   setTicketingMap(eventMap: LiveEventSeatMap | null): void {

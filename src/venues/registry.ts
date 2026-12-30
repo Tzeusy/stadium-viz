@@ -44,13 +44,30 @@ const VENUE_FACTORIES: ReadonlyArray<{
   },
 ];
 
+const VENUE_CACHE = new Map<string, VenueDefinition>();
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const prop of Object.values(value as Record<string, unknown>)) {
+      deepFreeze(prop);
+    }
+  }
+  return value;
+}
+
 export function listVenues(): readonly VenueSummary[] {
   return VENUE_FACTORIES.map((entry) => ({ ...entry.summary }));
 }
 
 export function getVenueById(venueId: string): VenueDefinition | undefined {
+  const cached = VENUE_CACHE.get(venueId);
+  if (cached) return cached;
   const entry = VENUE_FACTORIES.find((item) => item.summary.id === venueId);
-  return entry ? entry.create() : undefined;
+  if (!entry) return undefined;
+  const venue = deepFreeze(entry.create());
+  VENUE_CACHE.set(venueId, venue);
+  return venue;
 }
 
 export function buildSeatIndex(venue: VenueDefinition): ReadonlyMap<string, Seat> {

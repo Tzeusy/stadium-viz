@@ -1,6 +1,13 @@
 import * as THREE from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
-import { CameraRig, computeFloorRiserLayout } from '../../src/engine';
+import {
+  CameraRig,
+  computeAudienceLayout,
+  computeFloorRiserLayout,
+  ProceduralMaterialLibrary,
+  VenueSceneBuilder,
+} from '../../src/engine';
+import { MockLiveSeatMapAdapter } from '../../src/adapters/ticketing';
 import { getVenueById, listVenues } from '../../src/venues/registry';
 
 function pointInsideOrientedBoxXZ(
@@ -167,5 +174,70 @@ describe('3D Engine CameraRig & Venue Riser Invariants', () => {
         }
       }
     }
+  });
+
+  it('populates realistic seated audience heights, respects ticketed/empty modes, and excludes occupied POV seat', async () => {
+    const adapter = new MockLiveSeatMapAdapter();
+
+    for (const summary of listVenues()) {
+      const venue = getVenueById(summary.id)!;
+      const povSeatId = venue.defaultSeatId;
+
+      const full = computeAudienceLayout(venue, 'full', null, povSeatId);
+      expect(full.length).toBeGreaterThan(Math.floor(venue.seats.length * 0.85));
+      expect(full.some((m) => m.seatId === povSeatId)).toBe(false);
+
+      for (const member of full) {
+        expect(member.crownHeightM).toBeGreaterThanOrEqual(1.2);
+        expect(member.crownHeightM).toBeLessThanOrEqual(1.4);
+      }
+
+      const empty = computeAudienceLayout(venue, 'empty', null, povSeatId);
+      expect(empty.length).toBe(0);
+
+      const snapshots = await adapter.fetchEventSnapshots(venue.id);
+      const eventMap = snapshots[0] ?? null;
+      const ticketed = computeAudienceLayout(
+        venue,
+        'tickets',
+        eventMap,
+        povSeatId,
+      );
+      expect(ticketed.some((m) => m.seatId === povSeatId)).toBe(false);
+      if (eventMap) {
+        for (const member of ticketed) {
+          const status = eventMap.seatStates[member.seatId]?.status;
+          expect(status === 'sold' || status === 'held').toBe(true);
+        }
+      }
+    }
+  });
+
+  it('memoizes frozen VenueDefinitions and renders/clears 3D multi-seat search highlight halos cleanly', () => {
+    const v1 = getVenueById('esplanade-concert-hall')!;
+    const v2 = getVenueById('esplanade-concert-hall')!;
+    expect(v1).toBe(v2);
+    expect(Object.isFrozen(v1)).toBe(true);
+    expect(Object.isFrozen(v1.seats)).toBe(true);
+
+    const materialLib = new ProceduralMaterialLibrary(2);
+    const builder = new VenueSceneBuilder(materialLib);
+    const scene = new THREE.Scene();
+
+    builder.buildVenue(v1, scene);
+    builder.setSelectedSeat('ST-B-10');
+    builder.setHighlightedSeats(['ST-B-10', 'C1-C-B-10', 'C2-C-B-10', 'CH-B-10']);
+
+    const haloGroup = builder.root.getObjectByName('SearchMatchHalos');
+    expect(haloGroup).toBeDefined();
+    // 3 non-selected highlighted seats get teal search halos (selected seat keeps gold halo)
+    expect(haloGroup!.children.length).toBe(3);
+
+    // Clearing highlights removes all search halos cleanly
+    builder.setHighlightedSeats([]);
+    expect(haloGroup!.children.length).toBe(0);
+
+    builder.dispose();
+    materialLib.dispose();
   });
 });

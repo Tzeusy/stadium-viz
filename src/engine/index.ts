@@ -8,9 +8,11 @@ export type {
 } from './ProceduralMaterials';
 export { RendererPipeline } from './RendererPipeline';
 export {
+  computeAudienceLayout,
   computeFloorRiserLayout,
   VenueSceneBuilder,
   type AisleLedPlacement,
+  type AudienceMemberPlacement,
   type FloorRiserSegment,
 } from './VenueSceneBuilder';
 export { VenueViewportEngine } from './VenueViewportEngine';
@@ -19,6 +21,7 @@ export {
   type AcousticHeatmapMetric,
   type AcousticVisualState,
   type CameraMode,
+  type CrowdMode,
   type GraphicsQuality,
   type GraphicsSettings,
   type RendererBackendKind,

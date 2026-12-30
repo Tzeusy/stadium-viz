@@ -11,6 +11,7 @@ export default defineConfig({
     target: 'esnext',
   },
   optimizeDeps: {
+    include: ['react', 'react-dom', 'lucide-react', 'three/webgpu', 'three/tsl'],
     esbuildOptions: {
       target: 'esnext',
     },

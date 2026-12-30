@@ -88,16 +88,34 @@ export function AudioDeck({
     ? venue.acousticPresets.find((p) => p.id === activePresetId) ?? null
     : null;
 
+  const recordingTracks = PUBLIC_DOMAIN_SPATIAL_TRACKS.filter(
+    (t) => t.sourceKind === 'public-domain-recording',
+  );
+  const multiStemTracks = PUBLIC_DOMAIN_SPATIAL_TRACKS.filter(
+    (t) => t.sourceKind !== 'public-domain-recording',
+  );
+
   const stemBadgeLabel = selectedPublicTrack
-    ? `${selectedPublicTrack.stems.length} ${
-        selectedPublicTrack.stems.length === 1 ? 'stem' : 'stems'
-      }`
+    ? selectedPublicTrack.sourceKind === 'public-domain-recording'
+      ? 'Full Orch'
+      : `${selectedPublicTrack.stems.length} ${
+          selectedPublicTrack.stems.length === 1 ? 'stem' : 'stems'
+        }`
     : 'Stereo';
 
-  const durationSec =
-    playbackState.durationSec > 0
+  const isPendingTrackSwitch =
+    Boolean(activePublicTrackId) &&
+    playbackState.track?.id !== activePublicTrackId;
+
+  const durationSec = isPendingTrackSwitch
+    ? selectedPublicTrack?.durationSec ?? playbackState.durationSec
+    : playbackState.durationSec > 0
       ? playbackState.durationSec
       : selectedPublicTrack?.durationSec ?? 0;
+
+  const displayCurrentTimeSec = isPendingTrackSwitch
+    ? 0
+    : playbackState.currentTimeSec;
 
   const selectValue = activePublicTrackId ?? '__uploaded__';
 
@@ -371,11 +389,24 @@ export function AudioDeck({
               onChange={(e) => handleTrackChange(e.target.value)}
               aria-label="Audio track"
             >
-              {PUBLIC_DOMAIN_SPATIAL_TRACKS.map((track) => (
-                <option key={track.id} value={track.id}>
-                  {track.title}
-                </option>
-              ))}
+              {recordingTracks.length > 0 && (
+                <optgroup label="Full Orchestra Recordings (Public Domain)">
+                  {recordingTracks.map((track) => (
+                    <option key={track.id} value={track.id}>
+                      {track.title} ({formatTime(track.durationSec)})
+                    </option>
+                  ))}
+                </optgroup>
+              )}
+              {multiStemTracks.length > 0 && (
+                <optgroup label="Multi-Stem Spatial Works (Dry Stage)">
+                  {multiStemTracks.map((track) => (
+                    <option key={track.id} value={track.id}>
+                      {track.title}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
               {!activePublicTrackId && playbackState.track && (
                 <option value="__uploaded__">{playbackState.track.name}</option>
               )}
@@ -420,12 +451,13 @@ export function AudioDeck({
             min={0}
             max={Math.max(0.1, durationSec)}
             step={0.1}
-            value={Math.min(durationSec, playbackState.currentTimeSec)}
+            value={Math.min(durationSec, displayCurrentTimeSec)}
+            disabled={isDecodingUpload}
             onChange={(e) => onSeek(Number.parseFloat(e.target.value))}
             aria-label="Playback position"
           />
           <div className="seek-time-row">
-            <span>{formatTime(playbackState.currentTimeSec)}</span>
+            <span>{formatTime(displayCurrentTimeSec)}</span>
             <span>{formatTime(durationSec)}</span>
           </div>
         </div>
@@ -485,19 +517,19 @@ export function AudioDeck({
         {/* Venue Acoustics Drawer Trigger */}
         <button
           type="button"
-          className={`hud-btn ${drawerOpen ? 'is-active' : ''}`}
+          className={`hud-btn acoustics-drawer-trigger ${drawerOpen ? 'is-active' : ''}`}
           onClick={() => setDrawerOpen((prev) => !prev)}
           aria-expanded={drawerOpen}
           aria-label="Toggle venue acoustics controls"
         >
-          <Sliders size={13} strokeWidth={1.75} />
-          <span className="btn-label-hide-md">
+          <Sliders size={13} strokeWidth={1.75} style={{ flexShrink: 0 }} />
+          <span className="btn-label-hide-md acoustics-drawer-trigger-label">
             {activePreset ? activePreset.name : 'Custom'}
           </span>
           {drawerOpen ? (
-            <ChevronDown size={13} strokeWidth={1.75} />
+            <ChevronDown size={13} strokeWidth={1.75} style={{ flexShrink: 0 }} />
           ) : (
-            <ChevronUp size={13} strokeWidth={1.75} />
+            <ChevronUp size={13} strokeWidth={1.75} style={{ flexShrink: 0 }} />
           )}
         </button>
       </div>

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, CornerDownLeft, Search, X } from 'lucide-react';
+import { ArrowRight, CornerDownLeft, MapPin, Search, X } from 'lucide-react';
 import {
   buildSuggestedQueries,
+  findSeatMatches,
   parseNaturalLanguageQuery,
   type ParsedQueryIntent,
   type QueryContext,
@@ -37,6 +38,7 @@ export function QueryBar({
 }: QueryBarProps) {
   const [inputValue, setInputValue] = useState('');
   const [feedback, setFeedback] = useState<ModalFeedback | null>(null);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(-1);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const modalRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -46,6 +48,15 @@ export function QueryBar({
     [queryContext],
   );
 
+  const liveMatches = useMemo(
+    () => findSeatMatches(inputValue, queryContext.venue),
+    [inputValue, queryContext.venue],
+  );
+
+  useEffect(() => {
+    setActiveMatchIndex(-1);
+  }, [inputValue, queryContext.venue.id]);
+
   useEffect(() => {
     if (!isOpen) return;
     previousFocusRef.current =
@@ -53,6 +64,7 @@ export function QueryBar({
         ? document.activeElement
         : null;
     setFeedback(null);
+    setActiveMatchIndex(-1);
     const id = window.requestAnimationFrame(() => {
       inputRef.current?.focus();
       inputRef.current?.select();
@@ -68,6 +80,18 @@ export function QueryBar({
   }, [isOpen]);
 
   const handleModalKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (liveMatches.length > 0 && event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveMatchIndex((prev) => (prev + 1) % liveMatches.length);
+      return;
+    }
+    if (liveMatches.length > 0 && event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveMatchIndex((prev) =>
+        prev <= 0 ? liveMatches.length - 1 : prev - 1,
+      );
+      return;
+    }
     if (event.key !== 'Tab' || !modalRef.current) return;
     const focusables = Array.from(
       modalRef.current.querySelectorAll<HTMLElement>(
@@ -128,12 +152,44 @@ export function QueryBar({
 
     setFeedback(null);
     setInputValue('');
+    setActiveMatchIndex(-1);
     onExecuteIntent(intent);
+    onClose();
+  };
+
+  const highlightLiveMatches = () => {
+    const first = liveMatches[0];
+    if (!first) return;
+    const trimmed = inputValue.trim();
+    setFeedback(null);
+    setInputValue('');
+    setActiveMatchIndex(-1);
+    onExecuteIntent({
+      type: 'select-seat',
+      rawQuery: trimmed,
+      seat: first,
+      matchedSeats: liveMatches,
+      matchKind: 'fuzzy',
+      summary: `Highlighted ${liveMatches.length} seats matching "${trimmed}" — showing ${first.label} (${first.id}).`,
+    });
     onClose();
   };
 
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
+    if (activeMatchIndex >= 0 && liveMatches[activeMatchIndex]) {
+      const chosen = liveMatches[activeMatchIndex]!;
+      setFeedback(null);
+      setInputValue('');
+      setActiveMatchIndex(-1);
+      onSelectSeatById(chosen.id);
+      onClose();
+      return;
+    }
+    if (liveMatches.length > 1) {
+      highlightLiveMatches();
+      return;
+    }
     runQuery(inputValue);
   };
 
@@ -168,8 +224,11 @@ export function QueryBar({
             type="text"
             className="query-input"
             value={inputValue}
-            onChange={(e) => setInputValue(e.target.value)}
-            placeholder="Find a seat, compare two seats, switch venue, or adjust acoustics..."
+            onChange={(e) => {
+              setInputValue(e.target.value);
+              setFeedback(null);
+            }}
+            placeholder="Find a seat (e.g. P27, B10), compare two seats, switch venue, or adjust acoustics..."
             aria-label="Command input"
             autoComplete="off"
             spellCheck={false}
@@ -179,7 +238,13 @@ export function QueryBar({
             className="hud-btn is-active"
             aria-label="Run command"
           >
-            <span>Run</span>
+            <span>
+              {activeMatchIndex >= 0
+                ? 'Jump'
+                : liveMatches.length > 1
+                  ? `Highlight ${liveMatches.length}`
+                  : 'Run'}
+            </span>
             <CornerDownLeft size={12} strokeWidth={1.75} />
           </button>
           <button
@@ -191,6 +256,62 @@ export function QueryBar({
             <X size={14} strokeWidth={1.75} />
           </button>
         </form>
+
+        {liveMatches.length > 0 && (
+          <div className="query-matches" role="region" aria-label="Matching seats">
+            <div className="query-matches-head">
+              <span className="query-matches-title">
+                <MapPin size={12} strokeWidth={1.85} style={{ color: '#2dd4bf' }} />
+                <span>
+                  {liveMatches.length} matching{' '}
+                  {liveMatches.length === 1 ? 'seat' : 'seats'} in{' '}
+                  {queryContext.venue.name}
+                </span>
+              </span>
+              {liveMatches.length > 1 ? (
+                <button
+                  type="button"
+                  className="query-highlight-all-btn"
+                  onClick={highlightLiveMatches}
+                >
+                  Highlight all {liveMatches.length} on map &amp; 3D
+                </button>
+              ) : (
+                <span className="query-matches-hint">Enter to jump</span>
+              )}
+            </div>
+            <div className="query-match-list" role="listbox" aria-label="Seat search matches">
+              {liveMatches.map((seat, idx) => {
+                const ticket = queryContext.eventMap?.seatStates[seat.id];
+                const isSelectedRow = idx === activeMatchIndex;
+                return (
+                  <button
+                    key={seat.id}
+                    type="button"
+                    role="option"
+                    aria-selected={isSelectedRow}
+                    className={`query-match-row ${isSelectedRow ? 'is-focused' : ''}`}
+                    onMouseEnter={() => setActiveMatchIndex(idx)}
+                    onClick={() => {
+                      setFeedback(null);
+                      setInputValue('');
+                      setActiveMatchIndex(-1);
+                      onSelectSeatById(seat.id);
+                      onClose();
+                    }}
+                  >
+                    <span className="query-match-id mono">{seat.id}</span>
+                    <span className="query-match-label">{seat.label}</span>
+                    <span className="query-match-meta mono">
+                      {seat.sightline.distanceToStageM.toFixed(1)} m
+                      {ticket ? ` · ${ticket.status}` : ` · ${seat.priceCategory}`}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {feedback && (
           <div

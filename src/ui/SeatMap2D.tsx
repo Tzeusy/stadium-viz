@@ -14,6 +14,7 @@ export interface SeatMap2DProps {
   readonly hoveredSeatId: string | null;
   readonly compareSeatAId: string | null;
   readonly compareSeatBId: string | null;
+  readonly highlightedSeatIds?: readonly string[];
   readonly seatColorMode: SeatColorMode;
   readonly heatmapMetric: AcousticHeatmapMetric;
   readonly ticketingMap: LiveEventSeatMap | null;
@@ -115,6 +116,7 @@ export const SeatMap2D = memo(function SeatMap2D({
   hoveredSeatId,
   compareSeatAId,
   compareSeatBId,
+  highlightedSeatIds = [],
   seatColorMode,
   heatmapMetric,
   ticketingMap,
@@ -135,6 +137,40 @@ export const SeatMap2D = memo(function SeatMap2D({
     }
     return map;
   }, [venue]);
+
+  const highlightedSeats = useMemo(() => {
+    const list: Seat[] = [];
+    for (const id of highlightedSeatIds) {
+      const s = seatById.get(id);
+      if (s) list.push(s);
+    }
+    return list;
+  }, [highlightedSeatIds, seatById]);
+
+  const highlightedSeatSet = useMemo(
+    () => new Set(highlightedSeats.map((s) => s.id)),
+    [highlightedSeats],
+  );
+
+  const highlightedCountByTier = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const s of highlightedSeats) {
+      counts.set(s.tierId, (counts.get(s.tierId) ?? 0) + 1);
+    }
+    return counts;
+  }, [highlightedSeats]);
+
+  // Auto-show All tiers when multi-tier search highlights span more than 1 tier
+  useEffect(() => {
+    if (highlightedSeats.length <= 1) return;
+    const distinctTiers = new Set(highlightedSeats.map((s) => s.tierId));
+    if (distinctTiers.size > 1) {
+      setActiveTierId('all');
+    } else if (distinctTiers.size === 1) {
+      const onlyTier = highlightedSeats[0]!.tierId;
+      setActiveTierId((prev) => (prev === 'all' ? 'all' : onlyTier));
+    }
+  }, [highlightedSeats]);
 
   // Reset tier selection on venue change to the default seat's tier
   useEffect(() => {
@@ -320,20 +356,32 @@ export const SeatMap2D = memo(function SeatMap2D({
           >
             All
           </button>
-          {venue.tiers.map((tier) => (
-            <button
-              key={tier.id}
-              type="button"
-              role="tab"
-              aria-selected={activeTierId === tier.id}
-              className={`tier-tab ${activeTierId === tier.id ? 'is-active' : ''}`}
-              onClick={() => setActiveTierId(tier.id)}
-              title={`${tier.name} (${tier.seatCount})`}
-              tabIndex={collapsed ? -1 : 0}
-            >
-              {tier.shortCode}
-            </button>
-          ))}
+          {venue.tiers.map((tier) => {
+            const matchCount = highlightedCountByTier.get(tier.id) ?? 0;
+            return (
+              <button
+                key={tier.id}
+                type="button"
+                role="tab"
+                aria-selected={activeTierId === tier.id}
+                className={`tier-tab ${activeTierId === tier.id ? 'is-active' : ''} ${
+                  matchCount > 0 ? 'tier-tab--has-match' : ''
+                }`}
+                onClick={() => setActiveTierId(tier.id)}
+                title={
+                  matchCount > 0
+                    ? `${tier.name} (${tier.seatCount} seats · ${matchCount} search ${matchCount === 1 ? 'match' : 'matches'})`
+                    : `${tier.name} (${tier.seatCount})`
+                }
+                tabIndex={collapsed ? -1 : 0}
+              >
+                {tier.shortCode}
+                {matchCount > 0 && (
+                  <span className="tier-tab-match-badge">{matchCount}</span>
+                )}
+              </button>
+            );
+          })}
         </div>
 
         <div className="tier-meta-strip">
@@ -417,9 +465,13 @@ export const SeatMap2D = memo(function SeatMap2D({
                     r={dotRadius}
                     fill={getSeatFill(seat)}
                     opacity={
-                      seat.id === selectedSeatId || seat.id === hoveredSeatId
+                      seat.id === selectedSeatId ||
+                      seat.id === hoveredSeatId ||
+                      highlightedSeatSet.has(seat.id)
                         ? 1
-                        : 0.86
+                        : highlightedSeatSet.size > 0
+                          ? 0.42
+                          : 0.86
                     }
                     className="seatmap-dot"
                   />
@@ -427,8 +479,39 @@ export const SeatMap2D = memo(function SeatMap2D({
               })}
             </g>
 
-            {/* Priority Ring Overlays: Compare A, Compare B, Selected, Hovered */}
+            {/* Priority Ring Overlays: Search Matches, Compare A, Compare B, Selected, Hovered */}
             <g pointerEvents="none">
+              {highlightedSeats.map((matchSeat) => {
+                if (
+                  matchSeat.id === selectedSeatId ||
+                  (activeTierId !== 'all' && matchSeat.tierId !== activeTierId)
+                ) {
+                  return null;
+                }
+                const pt = mapGeometry.toSvg(
+                  matchSeat.map2D.x,
+                  matchSeat.map2D.y,
+                );
+                return (
+                  <g key={`match-${matchSeat.id}`}>
+                    <circle
+                      cx={pt.cx}
+                      cy={pt.cy}
+                      r={dotRadius + 4.4}
+                      fill="rgba(45, 212, 191, 0.22)"
+                      stroke="#2dd4bf"
+                      strokeWidth={1.75}
+                    />
+                    <circle
+                      cx={pt.cx}
+                      cy={pt.cy}
+                      r={Math.max(2.1, dotRadius * 0.92)}
+                      fill="#2dd4bf"
+                    />
+                  </g>
+                );
+              })}
+
               {compareAObj &&
                 (activeTierId === 'all' ||
                   compareAObj.tierId === activeTierId) && (() => {
@@ -667,6 +750,15 @@ export const SeatMap2D = memo(function SeatMap2D({
                   />
                   Seat B
                 </span>
+                {highlightedSeatSet.size > 0 && (
+                  <span className="legend-item">
+                    <span
+                      className="legend-swatch"
+                      style={{ background: '#2dd4bf' }}
+                    />
+                    Matches ({highlightedSeatSet.size})
+                  </span>
+                )}
               </div>
             </div>
           )}

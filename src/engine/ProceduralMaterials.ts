@@ -118,11 +118,13 @@ export class ProceduralMaterialLibrary {
 
   constructor(maxAnisotropy = 8) {
     this.maxAnisotropy = Math.max(1, Math.min(16, maxAnisotropy));
-    this.woodGrainPair = this.buildWoodPlankTextures(256, 101);
-    this.timberLouvrePair = this.buildTimberLouvreTextures(256, 202);
-    this.velvetPair = this.buildVelvetTextures(128, 303);
-    this.concretePair = this.buildConcreteTextures(256, 404);
-    this.brushedMetalPair = this.buildBrushedMetalTextures(128, 505);
+    // Compact 128x128 tileable DataTextures with linear mipmaps cut startup CPU
+    // synthesis by 4x while preserving crisp procedural grain, louvers & concrete
+    this.woodGrainPair = this.buildWoodPlankTextures(128, 101);
+    this.timberLouvrePair = this.buildTimberLouvreTextures(128, 202);
+    this.velvetPair = this.buildVelvetTextures(64, 303);
+    this.concretePair = this.buildConcreteTextures(128, 404);
+    this.brushedMetalPair = this.buildBrushedMetalTextures(64, 505);
   }
 
   private trackTexture(tex: THREE.DataTexture): THREE.DataTexture {

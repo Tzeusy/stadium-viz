@@ -1,6 +1,7 @@
 import type { SynthesizedRir } from '../acoustics/types';
 import { generateDryConcertSample } from './drySampleSynth';
 import {
+  getSpatialTrackById,
   synthesizeSpatialTrackStems,
   type SpatialTrackMeta,
 } from './spatialTracks';
@@ -94,6 +95,9 @@ export class SpatialAudioEngine {
 
   private pendingSingleRir: SynthesizedRir | null = null;
   private pendingStemRirs: Readonly<Record<string, SynthesizedRir>> | null = null;
+  private decodedRecordingCache = new Map<string, AudioBuffer>();
+  private inFlightRecordingLoads = new Map<string, Promise<AudioBuffer>>();
+  private activeFetchAbort: { readonly id: string; readonly controller: AbortController } | null = null;
 
   private readonly contextFactory: () => AudioContext;
 
@@ -270,12 +274,25 @@ export class SpatialAudioEngine {
     return this.ctx?.sampleRate ?? 44100;
   }
 
+  private abortActiveRecordingFetch(exceptTrackId?: string): void {
+    if (
+      this.activeFetchAbort &&
+      this.activeFetchAbort.id !== exceptTrackId
+    ) {
+      const { id, controller } = this.activeFetchAbort;
+      this.activeFetchAbort = null;
+      this.inFlightRecordingLoads.delete(id);
+      controller.abort();
+    }
+  }
+
   loadPublicDomainTrack(trackId: string): {
     readonly info: LoadedTrackInfo;
     readonly meta: SpatialTrackMeta;
   } {
     const ctx = this.ensureContext();
     this.loadGeneration += 1;
+    this.abortActiveRecordingFetch();
     const synth = synthesizeSpatialTrackStems(trackId, ctx.sampleRate);
 
     const wasPlaying = this.isPlaying;
@@ -318,9 +335,111 @@ export class SpatialAudioEngine {
     return { info: this.trackInfo, meta: synth.meta };
   }
 
+  /**
+   * Unified loader for any built-in spatial track — runs synchronously for
+   * multi-stem dry synth tracks and lazy-fetches/decodes full-length public
+   * domain orchestral MP3 recordings (cached per session, zero initial load cost).
+   */
+  async loadSpatialTrack(trackId: string): Promise<LoadedTrackInfo> {
+    const meta = getSpatialTrackById(trackId);
+    if (!meta) {
+      throw new Error(`Unknown public-domain spatial track "${trackId}".`);
+    }
+
+    if (meta.sourceKind !== 'public-domain-recording' || !meta.audioUrl) {
+      return this.loadPublicDomainTrack(trackId).info;
+    }
+
+    const ctx = this.ensureContext();
+    const myGen = ++this.loadGeneration;
+    let decoded = this.decodedRecordingCache.get(meta.id);
+
+    if (!decoded) {
+      let pending = this.inFlightRecordingLoads.get(meta.id);
+      if (!pending) {
+        this.abortActiveRecordingFetch(meta.id);
+        const controller =
+          typeof AbortController !== 'undefined' ? new AbortController() : null;
+        if (controller) {
+          this.activeFetchAbort = { id: meta.id, controller };
+        }
+
+        const audioUrl = meta.audioUrl;
+        const title = meta.title;
+        pending = (async () => {
+          const response = await fetch(
+            audioUrl,
+            controller ? { signal: controller.signal } : undefined,
+          );
+          if (!response.ok) {
+            throw new Error(
+              `Failed to load orchestral recording "${title}" (HTTP ${response.status}).`,
+            );
+          }
+          if (this.disposed) {
+            throw new Error('Track load cancelled because audio engine was disposed.');
+          }
+          const arrayBuffer = await response.arrayBuffer();
+          if (this.disposed) {
+            throw new Error('Track load cancelled because audio engine was disposed.');
+          }
+          try {
+            return await ctx.decodeAudioData(arrayBuffer);
+          } catch {
+            throw new Error(
+              `Unable to decode orchestral recording "${title}". Please try another track.`,
+            );
+          }
+        })().finally(() => {
+          if (this.inFlightRecordingLoads.get(meta.id) === pending) {
+            this.inFlightRecordingLoads.delete(meta.id);
+          }
+          if (this.activeFetchAbort?.controller === controller) {
+            this.activeFetchAbort = null;
+          }
+        });
+        this.inFlightRecordingLoads.set(meta.id, pending);
+      }
+
+      decoded = await pending;
+      if (this.disposed || myGen !== this.loadGeneration) {
+        throw new Error('Track load superseded by a newer request.');
+      }
+      // Keep at most 1 decoded full-length symphony in RAM (~180-270 MB max)
+      this.decodedRecordingCache.clear();
+      this.decodedRecordingCache.set(meta.id, decoded);
+    }
+
+    const wasPlaying = this.isPlaying;
+    this.stopSources();
+    this.stemBuffers = [{ stemId: 'main', buffer: decoded }];
+    this.resetChannels(['main']);
+    this.durationSec = decoded.duration;
+    this.pausedOffsetSec = 0;
+    this.trackInfo = {
+      id: meta.id,
+      name: meta.title,
+      composer: meta.composer,
+      durationSec: decoded.duration,
+      isBuiltInDemo: true,
+      isMultiStem: false,
+      stemCount: 1,
+    };
+
+    if (this.pendingSingleRir) {
+      this.applyRir(this.pendingSingleRir);
+    }
+
+    if (wasPlaying) {
+      this.play().catch(() => {});
+    }
+    return this.trackInfo;
+  }
+
   loadBuiltInDemoTrack(): LoadedTrackInfo {
     const ctx = this.ensureContext();
     this.loadGeneration += 1;
+    this.abortActiveRecordingFetch();
     const sample = generateDryConcertSample(ctx.sampleRate, 10);
     const buffer = ctx.createBuffer(2, sample.left.length, sample.sampleRate);
     buffer.copyToChannel(new Float32Array(sample.left), 0);
@@ -357,6 +476,7 @@ export class SpatialAudioEngine {
     }
     const ctx = this.ensureContext();
     const myGen = ++this.loadGeneration;
+    this.abortActiveRecordingFetch();
     const arrayBuffer = await file.arrayBuffer();
     if (this.disposed || myGen !== this.loadGeneration) {
       throw new Error('Track load superseded by a newer request.');
@@ -377,6 +497,7 @@ export class SpatialAudioEngine {
 
     const wasPlaying = this.isPlaying;
     this.stopSources();
+    this.decodedRecordingCache.clear();
     this.stemBuffers = [{ stemId: 'main', buffer: decoded }];
     this.resetChannels(['main']);
     this.durationSec = decoded.duration;
@@ -570,6 +691,9 @@ export class SpatialAudioEngine {
     this.stopSources();
     this.isPlaying = false;
     this.stemBuffers = [];
+    this.abortActiveRecordingFetch();
+    this.inFlightRecordingLoads.clear();
+    this.decodedRecordingCache.clear();
     this.channels.clear();
     this.pendingSingleRir = null;
     this.pendingStemRirs = null;
