@@ -1,0 +1,73 @@
+{
+  "contractVersion": 1,
+  "productionSensitivity": {
+    "verdict": "non-production-local",
+    "landingTarget": "main",
+    "rationale": "Local greenfield browser-only repository with no production deployment, no regulated/customer data, and no configured remote yet."
+  },
+  "requiredTools": [
+    {
+      "name": "node",
+      "versionArgs": ["--version"],
+      "expectedMajor": 24,
+      "minMinor": 6
+    },
+    {
+      "name": "npm",
+      "versionArgs": ["--version"],
+      "expectedMajor": 11,
+      "minMinor": 5
+    },
+    {
+      "name": "git",
+      "versionArgs": ["--version"],
+      "expectedMajor": 2,
+      "minMinor": 50
+    }
+  ],
+  "advisoryBudgets": {
+    "caseMs": 1000,
+    "affectedMs": 5000,
+    "fullGateMs": 60000,
+    "warnRatio": 0.8,
+    "perFileTimeoutMs": 15000
+  },
+  "layers": {
+    "venues": {
+      "allowedInternal": [],
+      "forbiddenExternal": ["three", "react", "react-dom", "lucide-react"]
+    },
+    "adapters/ticketing": {
+      "allowedInternal": ["venues"],
+      "forbiddenExternal": ["three", "react", "react-dom", "lucide-react"]
+    },
+    "acoustics": {
+      "allowedInternal": ["venues"],
+      "forbiddenExternal": ["three", "react", "react-dom", "lucide-react"]
+    },
+    "audio": {
+      "allowedInternal": ["venues", "acoustics"],
+      "forbiddenExternal": ["three", "react", "react-dom", "lucide-react"]
+    },
+    "query": {
+      "allowedInternal": ["venues", "adapters/ticketing", "acoustics"],
+      "forbiddenExternal": ["three", "react", "react-dom", "lucide-react"]
+    },
+    "engine": {
+      "allowedInternal": ["venues", "adapters/ticketing", "acoustics"],
+      "forbiddenExternal": ["react", "react-dom", "lucide-react"]
+    },
+    "ui": {
+      "allowedInternal": [
+        "venues",
+        "adapters/ticketing",
+        "acoustics",
+        "audio",
+        "query",
+        "engine"
+      ],
+      "forbiddenExternal": []
+    }
+  },
+  "checkedDocs": ["README.md", "GEMINI.md"]
+}

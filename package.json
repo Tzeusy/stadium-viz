@@ -1,0 +1,40 @@
+{
+  "name": "stadium-viz",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Interactive 3D stadium & concert hall visualizer with seat-perspective sightlines and in-browser spatial acoustic simulation",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:discover": "node tools/test-cli.mjs discover",
+    "test:plan": "node tools/test-cli.mjs plan --affected",
+    "test:affected": "node tools/test-cli.mjs affected",
+    "test:case": "node tools/test-cli.mjs case",
+    "test:replay": "node tools/test-cli.mjs replay",
+    "test:profile": "node tools/test-cli.mjs profile",
+    "guard": "node tools/guards.mjs",
+    "gate": "node tools/gate.mjs",
+    "gate:cold": "node tools/gate.mjs --no-reuse"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "three": "^0.183.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@types/three": "^0.183.0",
+    "@vitejs/plugin-react": "^4.5.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "vitest": "^3.1.4"
+  }
+}

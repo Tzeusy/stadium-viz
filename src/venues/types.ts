@@ -1,0 +1,181 @@
+export interface Vec3 {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export interface Vec2 {
+  readonly x: number;
+  readonly y: number;
+}
+
+export type VenueTierId =
+  | 'stalls'
+  | 'foyer-stalls'
+  | 'circle-1'
+  | 'circle-2'
+  | 'circle-3'
+  | 'choir';
+
+export type PriceCategory = 'CAT1' | 'CAT2' | 'CAT3' | 'CAT4' | 'CAT5';
+
+export type SightlineQuality =
+  | 'unobstructed'
+  | 'elevated'
+  | 'side-angle'
+  | 'rear-stage'
+  | 'under-balcony';
+
+export type AcousticZone =
+  | 'stalls-front'
+  | 'stalls-mid'
+  | 'foyer-under-balcony'
+  | 'circle-center'
+  | 'circle-side'
+  | 'choir-behind-stage';
+
+export type SoundSourceMode = 'orchestra' | 'solo' | 'pa-line-array';
+
+export interface SoundSourceSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly position: Vec3;
+  readonly direction: Vec3;
+  readonly directivityExponent: number;
+  readonly weight: number;
+  readonly pan: number; // -1 left .. +1 right
+}
+
+export interface SeatSightline {
+  readonly distanceToStageM: number;
+  readonly horizontalAngleDeg: number;
+  readonly verticalAngleDeg: number;
+  readonly underOverhang: boolean;
+  readonly overhangClearanceM: number | null;
+  readonly quality: SightlineQuality;
+  readonly note: string;
+}
+
+export interface Seat {
+  readonly id: string;
+  readonly instanceIndex: number;
+  readonly tierId: VenueTierId;
+  readonly sectionId: string;
+  readonly sectionLabel: string;
+  readonly row: string;
+  readonly number: number;
+  readonly label: string;
+  readonly position: Vec3;
+  readonly eyePosition: Vec3;
+  readonly facingYawRad: number;
+  readonly facingPitchRad: number;
+  readonly map2D: Vec2;
+  readonly sightline: SeatSightline;
+  readonly priceCategory: PriceCategory;
+  readonly acousticZone: AcousticZone;
+}
+
+export interface VenueTierMeta {
+  readonly id: VenueTierId;
+  readonly name: string;
+  readonly shortCode: string;
+  readonly levelIndex: number;
+  readonly description: string;
+  readonly seatCount: number;
+}
+
+export interface BalconySpec {
+  readonly tierId: 'circle-1' | 'circle-2' | 'circle-3';
+  readonly frontZ: number;
+  readonly rearZ: number;
+  /** Floor height of the front row (Row A) of the rear center balcony; deeper rows step up via row risers. */
+  readonly frontY: number;
+  /** Structural rear concourse height behind the balcony seating rows. */
+  readonly rearY: number;
+  /** Underside soffit height at frontZ (directly overhangs lower tiers). */
+  readonly soffitFrontY: number;
+  /** Underside soffit height at rearZ. */
+  readonly soffitRearY: number;
+  readonly sideInnerX: number;
+  readonly sideOuterX: number;
+  readonly sideStartZ: number;
+  readonly sideEndZ: number;
+  readonly sideFrontY: number;
+  readonly sideRearY: number;
+  /** Underside soffit height along side gallery balconies. */
+  readonly sideSoffitY: number;
+}
+
+export interface CanopySpec {
+  readonly defaultHeightM: number;
+  readonly minHeightM: number;
+  readonly maxHeightM: number;
+  readonly panelCount: number;
+  readonly widthM: number;
+  readonly zMinM: number;
+  readonly zMaxM: number;
+}
+
+export interface StageSpec {
+  readonly widthM: number;
+  readonly depthM: number;
+  readonly heightM: number;
+  readonly frontEdgeZ: number;
+  readonly focusPoint: Vec3;
+  readonly orchestraSources: readonly SoundSourceSpec[];
+  readonly soloSources: readonly SoundSourceSpec[];
+  readonly paSources: readonly SoundSourceSpec[];
+}
+
+export interface AcousticPreset {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly canopyHeightM: number;
+  readonly chamberDoorOpenness: number; // 0..1
+  readonly bannerAbsorption: number; // 0..1
+  readonly soundSourceMode: SoundSourceMode;
+  readonly targetRt60Sec: number;
+}
+
+export interface VenueDimensions {
+  readonly widthM: number;
+  readonly minZM: number;
+  readonly maxZM: number;
+  readonly ceilingHeightM: number;
+  readonly hallVolumeM3: number;
+  readonly reverbChamberVolumeM3: number;
+}
+
+export interface VenueCapacity {
+  readonly standard: number;
+  readonly choir: number;
+  readonly total: number;
+}
+
+export interface VenueDefinition {
+  readonly id: string;
+  readonly name: string;
+  readonly city: string;
+  readonly country: string;
+  readonly architectureStyle: string;
+  readonly acousticsDesigner: string;
+  readonly capacity: VenueCapacity;
+  readonly dimensions: VenueDimensions;
+  readonly stage: StageSpec;
+  readonly canopy: CanopySpec;
+  readonly balconies: readonly BalconySpec[];
+  readonly tiers: readonly VenueTierMeta[];
+  readonly acousticPresets: readonly AcousticPreset[];
+  readonly defaultSeatId: string;
+  readonly seats: readonly Seat[];
+}
+
+export interface VenueSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly city: string;
+  readonly country: string;
+  readonly totalSeats: number;
+  readonly architectureStyle: string;
+}
