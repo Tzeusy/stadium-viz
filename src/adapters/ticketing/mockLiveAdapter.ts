@@ -1,5 +1,5 @@
 import { getVenueById } from '../../venues/registry';
-import type { PriceCategory, Seat } from '../../venues/types';
+import type { PriceCategory, Seat, VenueDefinition } from '../../venues/types';
 import {
   UnknownEventTicketingError,
   UnknownVenueTicketingError,
@@ -44,6 +44,10 @@ const PRICE_TABLE_SGD: Record<string, Record<PriceCategory, number>> = {
   symphonic: { CAT1: 148, CAT2: 118, CAT3: 88, CAT4: 58, CAT5: 38 },
   chamber: { CAT1: 118, CAT2: 92, CAT3: 68, CAT4: 48, CAT5: 32 },
   amplified: { CAT1: 168, CAT2: 138, CAT3: 108, CAT4: 78, CAT5: 48 },
+  'concert-pa': { CAT1: 248, CAT2: 198, CAT3: 158, CAT4: 118, CAT5: 88 },
+  'acoustic-unplugged': { CAT1: 198, CAT2: 158, CAT3: 128, CAT4: 98, CAT5: 68 },
+  'stadium-roof-closed': { CAT1: 328, CAT2: 268, CAT3: 208, CAT4: 148, CAT5: 98 },
+  'stadium-roof-open': { CAT1: 298, CAT2: 238, CAT3: 188, CAT4: 138, CAT5: 88 },
 };
 
 interface MockEventTemplate {
@@ -51,7 +55,7 @@ interface MockEventTemplate {
   readonly title: string;
   readonly subtitle: string;
   readonly dateIso: string;
-  readonly acousticPresetId: 'symphonic' | 'chamber' | 'amplified';
+  readonly acousticPresetId: string;
   readonly demandFactor: number;
 }
 
@@ -84,19 +88,72 @@ const MOCK_EVENTS_BY_VENUE: Readonly<
       demandFactor: 0.72,
     },
   ],
+  'singapore-indoor-stadium': [
+    {
+      eventId: 'indoor-arena-world-tour',
+      title: 'Kallang Arena Live: World Tour Night 1',
+      subtitle: 'End-Stage Concert PA • Flown J-Array',
+      dateIso: '2027-02-14T20:00:00+08:00',
+      acousticPresetId: 'concert-pa',
+      demandFactor: 0.68,
+    },
+    {
+      eventId: 'indoor-arena-unplugged',
+      title: 'Acoustic Showcase: Unplugged in the Bowl',
+      subtitle: 'Damped Arena Banners • Intimate Soundstage',
+      dateIso: '2027-02-20T19:30:00+08:00',
+      acousticPresetId: 'acoustic-unplugged',
+      demandFactor: 0.48,
+    },
+  ],
+  'singapore-national-stadium': [
+    {
+      eventId: 'national-stadium-dome-gala',
+      title: 'National Stadium Tour: Enclosed Dome Show',
+      subtitle: 'Retractable Roof Closed • Full Stadium Line Arrays',
+      dateIso: '2027-03-06T19:30:00+08:00',
+      acousticPresetId: 'stadium-roof-closed',
+      demandFactor: 0.74,
+    },
+    {
+      eventId: 'national-stadium-open-sky',
+      title: 'Under the Kallang Sky: Open-Roof Festival',
+      subtitle: 'Retractable Roof Open • Low-Reverb Open-Air Acoustics',
+      dateIso: '2027-03-13T20:00:00+08:00',
+      acousticPresetId: 'stadium-roof-open',
+      demandFactor: 0.58,
+    },
+  ],
 };
 
+function getWheelchairSeatIds(venue: VenueDefinition): ReadonlySet<string> {
+  // Preserve canonical Esplanade accessible row Q end-aisle seats
+  if (venue.id === 'esplanade-concert-hall') {
+    return new Set(['FS-Q-01', 'FS-Q-36']);
+  }
+  // Venue-agnostic fallback: pick first & last seats of the front center row of tier 1 (or tier 0)
+  const targetTierId = venue.tiers[1]?.id ?? venue.tiers[0]?.id;
+  if (!targetTierId) return new Set();
+  const tierSeats = venue.seats.filter((s) => s.tierId === targetTierId);
+  const firstRow = tierSeats[0]?.row;
+  const rowSeats = tierSeats
+    .filter((s) => s.row === firstRow && s.sectionId === tierSeats[0]?.sectionId)
+    .sort((a, b) => a.number - b.number);
+  if (rowSeats.length === 0) return new Set();
+  const ids = new Set<string>([rowSeats[0]!.id]);
+  if (rowSeats.length > 1) {
+    ids.add(rowSeats[rowSeats.length - 1]!.id);
+  }
+  return ids;
+}
+
 function computeSeatStatus(
+  wheelchairIds: ReadonlySet<string>,
   seat: Seat,
   demandFactor: number,
   rand: () => number,
 ): SeatAvailabilityStatus {
-  // Designated accessible aisle seats in rear stalls
-  if (
-    seat.tierId === 'foyer-stalls' &&
-    seat.row === 'Q' &&
-    (seat.number === 1 || seat.number === 36)
-  ) {
+  if (wheelchairIds.has(seat.id)) {
     return 'wheelchair';
   }
 
@@ -120,7 +177,7 @@ function computeSeatStatus(
 
 export class MockLiveSeatMapAdapter implements LiveSeatMapAdapter {
   readonly id = 'mock-live-sg';
-  readonly label = 'Simulated Live Feed (Esplanade)';
+  readonly label = 'Simulated Live Feed (Singapore Venues)';
   readonly isLiveFeed = false;
 
   async fetchEventSnapshots(
@@ -135,6 +192,7 @@ export class MockLiveSeatMapAdapter implements LiveSeatMapAdapter {
 
     const baseSeed = options?.seed ?? 20261230;
     const updatedAtIso = options?.nowIso ?? '2026-12-30T12:00:00.000Z';
+    const wheelchairIds = getWheelchairSeatIds(venue);
 
     return templates.map((tpl, idx) => {
       const rand = createMulberry32(baseSeed + idx * 9973);
@@ -143,7 +201,7 @@ export class MockLiveSeatMapAdapter implements LiveSeatMapAdapter {
 
       for (const seat of venue.seats) {
         seatStates[seat.id] = {
-          status: computeSeatStatus(seat, tpl.demandFactor, rand),
+          status: computeSeatStatus(wheelchairIds, seat, tpl.demandFactor, rand),
           price: prices[seat.priceCategory],
           category: seat.priceCategory,
         };
@@ -197,9 +255,8 @@ export class MockLiveSeatMapAdapter implements LiveSeatMapAdapter {
     // Live mode defaults to wall clock; callers/tests pass explicit clock for deterministic replay.
     const clock = options?.clock ?? (() => new Date().toISOString());
 
-    const mutablePool = venue.seats.filter(
-      (s) => !(s.tierId === 'foyer-stalls' && s.row === 'Q'),
-    );
+    const wheelchairIds = getWheelchairSeatIds(venue);
+    const mutablePool = venue.seats.filter((s) => !wheelchairIds.has(s.id));
 
     return scheduler.schedule(() => {
       if (mutablePool.length === 0) return;

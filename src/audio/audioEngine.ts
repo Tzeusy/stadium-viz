@@ -1,0 +1,585 @@
+import type { SynthesizedRir } from '../acoustics/types';
+import { generateDryConcertSample } from './drySampleSynth';
+import {
+  synthesizeSpatialTrackStems,
+  type SpatialTrackMeta,
+} from './spatialTracks';
+
+export interface LoadedTrackInfo {
+  readonly id: string;
+  readonly name: string;
+  readonly composer?: string;
+  readonly durationSec: number;
+  readonly isBuiltInDemo: boolean;
+  readonly isMultiStem: boolean;
+  readonly stemCount: number;
+}
+
+export interface AudioPlaybackState {
+  readonly isPlaying: boolean;
+  readonly currentTimeSec: number;
+  readonly durationSec: number;
+  readonly track: LoadedTrackInfo | null;
+  readonly bypassHall: boolean;
+  readonly volume: number;
+  readonly wetMix: number;
+}
+
+interface DualConvolverChannel {
+  readonly stemId: string;
+  readonly inputGain: GainNode;
+  readonly dryGain: GainNode;
+  readonly wetGain: GainNode;
+  readonly convolverA: ConvolverNode;
+  readonly convolverB: ConvolverNode;
+  readonly gainA: GainNode;
+  readonly gainB: GainNode;
+  activeSlot: 'A' | 'B';
+}
+
+interface ActiveStemBuffer {
+  readonly stemId: string;
+  readonly buffer: AudioBuffer;
+}
+
+function positiveModulo(value: number, mod: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(mod) || mod <= 0) return 0;
+  return ((value % mod) + mod) % mod;
+}
+
+function holdAndClearParam(param: AudioParam, now: number): number {
+  const withHold = param as AudioParam & {
+    cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+  };
+  if (typeof withHold.cancelAndHoldAtTime === 'function') {
+    withHold.cancelAndHoldAtTime(now);
+    return param.value;
+  }
+  // Read live interpolated value BEFORE cancelling scheduled automation
+  const current = param.value;
+  param.cancelScheduledValues(now);
+  param.setValueAtTime(current, now);
+  return current;
+}
+
+/**
+ * Browser Web Audio engine supporting BOTH user-uploaded stereo tracks AND
+ * multi-stem public-domain spatial tracks where each positioned instrument stem
+ * is convolved through its own ray-traced binaural Room Impulse Response with
+ * click-free dual-ConvolverNode crossfading.
+ */
+export class SpatialAudioEngine {
+  private ctx: AudioContext | null = null;
+  private disposed = false;
+  private loadGeneration = 0;
+  private playGeneration = 0;
+
+  private activeSources: AudioBufferSourceNode[] = [];
+  private stemBuffers: ActiveStemBuffer[] = [];
+  private channels = new Map<string, DualConvolverChannel>();
+  private trackInfo: LoadedTrackInfo | null = null;
+
+  private headPanner: StereoPannerNode | null = null;
+  private masterGain: GainNode | null = null;
+  private analyser: AnalyserNode | null = null;
+
+  private isPlaying = false;
+  private startWhenCtxSec = 0;
+  private startOffsetSec = 0;
+  private pausedOffsetSec = 0;
+  private durationSec = 0;
+  private bypassHall = false;
+  private volume = 0.85;
+  private wetMix = 0.92;
+
+  private pendingSingleRir: SynthesizedRir | null = null;
+  private pendingStemRirs: Readonly<Record<string, SynthesizedRir>> | null = null;
+
+  private readonly contextFactory: () => AudioContext;
+
+  constructor(contextFactory?: () => AudioContext) {
+    this.contextFactory =
+      contextFactory ??
+      (() => {
+        const AudioCtx =
+          globalThis.AudioContext ??
+          (globalThis as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext;
+        if (!AudioCtx) {
+          throw new Error('Web Audio API is not supported in this browser.');
+        }
+        return new AudioCtx();
+      });
+  }
+
+  private assertNotDisposed(): void {
+    if (this.disposed) {
+      throw new Error('SpatialAudioEngine has been disposed.');
+    }
+  }
+
+  private ensureContext(): AudioContext {
+    this.assertNotDisposed();
+    if (this.ctx) return this.ctx;
+
+    const ctx = this.contextFactory();
+    const headPanner = ctx.createStereoPanner();
+    const masterGain = ctx.createGain();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    analyser.smoothingTimeConstant = 0.82;
+
+    headPanner.connect(masterGain);
+    masterGain.connect(analyser);
+    analyser.connect(ctx.destination);
+
+    this.ctx = ctx;
+    this.headPanner = headPanner;
+    this.masterGain = masterGain;
+    this.analyser = analyser;
+
+    this.applyMixAndVolume();
+    return ctx;
+  }
+
+  private ensureChannel(stemId: string): DualConvolverChannel {
+    const existing = this.channels.get(stemId);
+    if (existing) return existing;
+
+    const ctx = this.ensureContext();
+    const inputGain = ctx.createGain();
+    const dryGain = ctx.createGain();
+    const wetGain = ctx.createGain();
+    const convolverA = ctx.createConvolver();
+    const convolverB = ctx.createConvolver();
+    convolverA.normalize = false;
+    convolverB.normalize = false;
+    const gainA = ctx.createGain();
+    const gainB = ctx.createGain();
+
+    inputGain.connect(dryGain);
+    inputGain.connect(convolverA);
+    inputGain.connect(convolverB);
+    convolverA.connect(gainA);
+    convolverB.connect(gainB);
+    gainA.connect(wetGain);
+    gainB.connect(wetGain);
+    dryGain.connect(this.headPanner!);
+    wetGain.connect(this.headPanner!);
+
+    gainA.gain.value = 1;
+    gainB.gain.value = 0;
+
+    const channel: DualConvolverChannel = {
+      stemId,
+      inputGain,
+      dryGain,
+      wetGain,
+      convolverA,
+      convolverB,
+      gainA,
+      gainB,
+      activeSlot: 'A',
+    };
+    this.channels.set(stemId, channel);
+    this.applyChannelMix(channel);
+    return channel;
+  }
+
+  private resetChannels(stemIds: readonly string[]): void {
+    const keep = new Set(stemIds);
+    for (const [id, ch] of this.channels.entries()) {
+      if (!keep.has(id)) {
+        try {
+          ch.inputGain.disconnect();
+          ch.dryGain.disconnect();
+          ch.wetGain.disconnect();
+          ch.convolverA.disconnect();
+          ch.convolverB.disconnect();
+          ch.gainA.disconnect();
+          ch.gainB.disconnect();
+        } catch {
+          // ignore disconnect errors
+        }
+        this.channels.delete(id);
+      }
+    }
+    for (const id of stemIds) {
+      this.ensureChannel(id);
+    }
+  }
+
+  private crossfadeChannelRir(
+    ch: DualConvolverChannel,
+    rir: SynthesizedRir,
+  ): void {
+    if (!this.ctx) return;
+    const targetRate = this.ctx.sampleRate;
+    let leftData: Float32Array<ArrayBuffer>;
+    let rightData: Float32Array<ArrayBuffer>;
+
+    if (rir.sampleRate === targetRate) {
+      leftData = new Float32Array(rir.left);
+      rightData = new Float32Array(rir.right);
+    } else {
+      // Linearly resample RIR when pre-context sample rate differs from hardware AudioContext rate
+      const ratio = rir.sampleRate / targetRate;
+      const outLen = Math.max(1, Math.round(rir.lengthSamples / ratio));
+      leftData = new Float32Array(outLen);
+      rightData = new Float32Array(outLen);
+      const maxIdx = Math.max(0, rir.lengthSamples - 1);
+      for (let i = 0; i < outLen; i++) {
+        const srcPos = i * ratio;
+        const idx0 = Math.min(maxIdx, Math.floor(srcPos));
+        const idx1 = Math.min(maxIdx, idx0 + 1);
+        const frac = srcPos - idx0;
+        const l0 = rir.left[idx0] ?? 0;
+        const l1 = rir.left[idx1] ?? l0;
+        const r0 = rir.right[idx0] ?? 0;
+        const r1 = rir.right[idx1] ?? r0;
+        leftData[i] = l0 + (l1 - l0) * frac;
+        rightData[i] = r0 + (r1 - r0) * frac;
+      }
+    }
+
+    const irBuffer = this.ctx.createBuffer(2, leftData.length, targetRate);
+    irBuffer.copyToChannel(leftData, 0);
+    irBuffer.copyToChannel(rightData, 1);
+
+    const now = this.ctx.currentTime;
+    const xfadeSec = 0.14;
+
+    if (ch.activeSlot === 'A') {
+      ch.convolverB.buffer = irBuffer;
+      holdAndClearParam(ch.gainA.gain, now);
+      holdAndClearParam(ch.gainB.gain, now);
+      ch.gainA.gain.linearRampToValueAtTime(0, now + xfadeSec);
+      ch.gainB.gain.linearRampToValueAtTime(1, now + xfadeSec);
+      ch.activeSlot = 'B';
+    } else {
+      ch.convolverA.buffer = irBuffer;
+      holdAndClearParam(ch.gainA.gain, now);
+      holdAndClearParam(ch.gainB.gain, now);
+      ch.gainB.gain.linearRampToValueAtTime(0, now + xfadeSec);
+      ch.gainA.gain.linearRampToValueAtTime(1, now + xfadeSec);
+      ch.activeSlot = 'A';
+    }
+  }
+
+  getSampleRate(): number {
+    return this.ctx?.sampleRate ?? 44100;
+  }
+
+  loadPublicDomainTrack(trackId: string): {
+    readonly info: LoadedTrackInfo;
+    readonly meta: SpatialTrackMeta;
+  } {
+    const ctx = this.ensureContext();
+    this.loadGeneration += 1;
+    const synth = synthesizeSpatialTrackStems(trackId, ctx.sampleRate);
+
+    const wasPlaying = this.isPlaying;
+    this.stopSources();
+
+    // Scale per-stem gain gently so multi-stem sums stay well below clipping
+    const stemGain = 1 / Math.sqrt(Math.max(1, synth.stems.length));
+    this.stemBuffers = synth.stems.map((s) => {
+      const buf = ctx.createBuffer(1, s.pcm.length, synth.sampleRate);
+      const scaled = new Float32Array(s.pcm.length);
+      for (let i = 0; i < s.pcm.length; i++) {
+        scaled[i] = s.pcm[i]! * stemGain;
+      }
+      buf.copyToChannel(scaled, 0);
+      return { stemId: s.stemId, buffer: buf };
+    });
+
+    this.resetChannels(synth.stems.map((s) => s.stemId));
+    this.durationSec = synth.meta.durationSec;
+    this.pausedOffsetSec = 0;
+    this.trackInfo = {
+      id: synth.meta.id,
+      name: synth.meta.title,
+      composer: synth.meta.composer,
+      durationSec: synth.meta.durationSec,
+      isBuiltInDemo: true,
+      isMultiStem: synth.stems.length > 1,
+      stemCount: synth.stems.length,
+    };
+
+    if (this.pendingStemRirs) {
+      this.applyStemRirs(this.pendingStemRirs);
+    } else if (this.pendingSingleRir) {
+      this.applyRir(this.pendingSingleRir);
+    }
+
+    if (wasPlaying) {
+      this.play().catch(() => {});
+    }
+    return { info: this.trackInfo, meta: synth.meta };
+  }
+
+  loadBuiltInDemoTrack(): LoadedTrackInfo {
+    const ctx = this.ensureContext();
+    this.loadGeneration += 1;
+    const sample = generateDryConcertSample(ctx.sampleRate, 10);
+    const buffer = ctx.createBuffer(2, sample.left.length, sample.sampleRate);
+    buffer.copyToChannel(new Float32Array(sample.left), 0);
+    buffer.copyToChannel(new Float32Array(sample.right), 1);
+
+    const wasPlaying = this.isPlaying;
+    this.stopSources();
+    this.stemBuffers = [{ stemId: 'main', buffer }];
+    this.resetChannels(['main']);
+    this.durationSec = buffer.duration;
+    this.pausedOffsetSec = 0;
+    this.trackInfo = {
+      id: 'anechoic-demo',
+      name: 'Anechoic Chamber & Percussion Preview (Dry)',
+      durationSec: buffer.duration,
+      isBuiltInDemo: true,
+      isMultiStem: false,
+      stemCount: 1,
+    };
+
+    if (this.pendingSingleRir) {
+      this.applyRir(this.pendingSingleRir);
+    }
+
+    if (wasPlaying) {
+      this.play().catch(() => {});
+    }
+    return this.trackInfo;
+  }
+
+  async loadUploadedFile(file: File): Promise<LoadedTrackInfo> {
+    if (!file || file.size === 0) {
+      throw new Error('Selected audio file is empty.');
+    }
+    const ctx = this.ensureContext();
+    const myGen = ++this.loadGeneration;
+    const arrayBuffer = await file.arrayBuffer();
+    if (this.disposed || myGen !== this.loadGeneration) {
+      throw new Error('Track load superseded by a newer request.');
+    }
+
+    let decoded: AudioBuffer;
+    try {
+      decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    } catch {
+      throw new Error(
+        `Could not decode "${file.name}". Please upload a valid MP3, WAV, FLAC, OGG, or M4A audio file.`,
+      );
+    }
+
+    if (this.disposed || myGen !== this.loadGeneration) {
+      throw new Error('Track load superseded by a newer request.');
+    }
+
+    const wasPlaying = this.isPlaying;
+    this.stopSources();
+    this.stemBuffers = [{ stemId: 'main', buffer: decoded }];
+    this.resetChannels(['main']);
+    this.durationSec = decoded.duration;
+    this.pausedOffsetSec = 0;
+    this.trackInfo = {
+      id: `upload:${file.name}`,
+      name: file.name,
+      durationSec: decoded.duration,
+      isBuiltInDemo: false,
+      isMultiStem: false,
+      stemCount: 1,
+    };
+
+    if (this.pendingSingleRir) {
+      this.applyRir(this.pendingSingleRir);
+    }
+
+    if (wasPlaying) {
+      this.play().catch(() => {});
+    }
+    return this.trackInfo;
+  }
+
+  /** Applies one venue RIR across all active channels (used for uploaded stereo tracks or fallback). */
+  applyRir(rir: SynthesizedRir): void {
+    if (this.disposed) return;
+    this.pendingSingleRir = rir;
+    if (!this.ctx || this.channels.size === 0) return;
+    for (const ch of this.channels.values()) {
+      this.crossfadeChannelRir(ch, rir);
+    }
+  }
+
+  /** Applies distinct per-instrument ray-traced binaural RIRs to each positioned stem channel. */
+  applyStemRirs(stemRirs: Readonly<Record<string, SynthesizedRir>>): void {
+    if (this.disposed) return;
+    this.pendingStemRirs = stemRirs;
+    if (!this.ctx || this.channels.size === 0) return;
+    for (const [stemId, ch] of this.channels.entries()) {
+      const rir = stemRirs[stemId] ?? this.pendingSingleRir;
+      if (rir) {
+        this.crossfadeChannelRir(ch, rir);
+      }
+    }
+  }
+
+  async play(): Promise<void> {
+    const ctx = this.ensureContext();
+    const myPlayGen = ++this.playGeneration;
+
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
+    }
+    if (this.disposed || myPlayGen !== this.playGeneration) return;
+
+    if (this.stemBuffers.length === 0) {
+      this.loadPublicDomainTrack('pachelbel-canon');
+    }
+    if (this.stemBuffers.length === 0) return;
+
+    this.stopSources();
+    const dur = Math.max(0.01, this.durationSec);
+    const offset = positiveModulo(this.pausedOffsetSec, dur);
+    const startWhen = ctx.currentTime + 0.015;
+
+    const spawned: AudioBufferSourceNode[] = [];
+    for (const item of this.stemBuffers) {
+      const ch = this.ensureChannel(item.stemId);
+      const src = ctx.createBufferSource();
+      src.buffer = item.buffer;
+      src.loop = true;
+      src.connect(ch.inputGain);
+      src.start(startWhen, positiveModulo(offset, Math.max(0.01, item.buffer.duration)));
+      spawned.push(src);
+    }
+
+    this.activeSources = spawned;
+    this.startWhenCtxSec = startWhen;
+    this.startOffsetSec = offset;
+    this.isPlaying = true;
+  }
+
+  pause(): void {
+    this.playGeneration += 1;
+    if (!this.isPlaying || !this.ctx) return;
+    const dur = Math.max(0.01, this.durationSec);
+    const elapsed = Math.max(0, this.ctx.currentTime - this.startWhenCtxSec);
+    this.pausedOffsetSec = positiveModulo(this.startOffsetSec + elapsed, dur);
+    this.stopSources();
+    this.isPlaying = false;
+  }
+
+  seek(timeSec: number): void {
+    if (!Number.isFinite(timeSec) || this.durationSec <= 0) return;
+    this.pausedOffsetSec = Math.max(0, Math.min(this.durationSec, timeSec));
+    if (this.isPlaying) {
+      this.play().catch(() => {});
+    }
+  }
+
+  setBypassHall(bypass: boolean): void {
+    this.bypassHall = Boolean(bypass);
+    this.applyMixAndVolume();
+  }
+
+  setVolume(vol: number): void {
+    if (!Number.isFinite(vol)) return;
+    this.volume = Math.max(0, Math.min(1, vol));
+    this.applyMixAndVolume();
+  }
+
+  setWetMix(mix: number): void {
+    if (!Number.isFinite(mix)) return;
+    this.wetMix = Math.max(0, Math.min(1, mix));
+    this.applyMixAndVolume();
+  }
+
+  /**
+   * Shifts stereo soundstage as the user turns their head in POV under the
+   * right-handed CCW +Y convention: turning head left (+delta) moves a frontal
+   * soundstage toward the right ear (+pan).
+   */
+  setHeadYawOffsetRad(deltaYawRad: number): void {
+    if (!Number.isFinite(deltaYawRad) || !this.headPanner || !this.ctx) return;
+    const pan = Math.max(-0.85, Math.min(0.85, Math.sin(deltaYawRad) * 0.85));
+    this.headPanner.pan.setTargetAtTime(pan, this.ctx.currentTime, 0.04);
+  }
+
+  readSpectrumBars(target: Uint8Array<ArrayBuffer>): boolean {
+    if (!this.analyser || !this.isPlaying) {
+      target.fill(0);
+      return false;
+    }
+    this.analyser.getByteFrequencyData(target);
+    return true;
+  }
+
+  getState(): AudioPlaybackState {
+    let currentTimeSec = this.pausedOffsetSec;
+    if (this.isPlaying && this.ctx && this.durationSec > 0) {
+      const elapsed = Math.max(0, this.ctx.currentTime - this.startWhenCtxSec);
+      currentTimeSec = positiveModulo(
+        this.startOffsetSec + elapsed,
+        this.durationSec,
+      );
+    }
+    return {
+      isPlaying: this.isPlaying,
+      currentTimeSec,
+      durationSec: this.durationSec,
+      track: this.trackInfo,
+      bypassHall: this.bypassHall,
+      volume: this.volume,
+      wetMix: this.wetMix,
+    };
+  }
+
+  private applyChannelMix(ch: DualConvolverChannel): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const dryTarget = this.bypassHall ? 1.0 : 1.0 - this.wetMix;
+    const wetTarget = this.bypassHall ? 0.0 : this.wetMix;
+    ch.dryGain.gain.setTargetAtTime(dryTarget, now, 0.03);
+    ch.wetGain.gain.setTargetAtTime(wetTarget, now, 0.03);
+  }
+
+  private applyMixAndVolume(): void {
+    if (!this.ctx || !this.masterGain) return;
+    for (const ch of this.channels.values()) {
+      this.applyChannelMix(ch);
+    }
+    this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.03);
+  }
+
+  private stopSources(): void {
+    for (const src of this.activeSources) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore if already stopped
+      }
+    }
+    this.activeSources = [];
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.loadGeneration += 1;
+    this.playGeneration += 1;
+    this.stopSources();
+    this.isPlaying = false;
+    this.stemBuffers = [];
+    this.channels.clear();
+    this.pendingSingleRir = null;
+    this.pendingStemRirs = null;
+    this.headPanner = null;
+    this.masterGain = null;
+    this.analyser = null;
+    if (this.ctx) {
+      const toClose = this.ctx;
+      this.ctx = null;
+      void toClose.close();
+    }
+  }
+}

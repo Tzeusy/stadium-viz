@@ -9,13 +9,8 @@ export interface Vec2 {
   readonly y: number;
 }
 
-export type VenueTierId =
-  | 'stalls'
-  | 'foyer-stalls'
-  | 'circle-1'
-  | 'circle-2'
-  | 'circle-3'
-  | 'choir';
+/** Open string identifier so any hall, theatre, arena, or stadium can define its own tiers. */
+export type VenueTierId = string;
 
 export type PriceCategory = 'CAT1' | 'CAT2' | 'CAT3' | 'CAT4' | 'CAT5';
 
@@ -26,15 +21,51 @@ export type SightlineQuality =
   | 'rear-stage'
   | 'under-balcony';
 
-export type AcousticZone =
-  | 'stalls-front'
-  | 'stalls-mid'
-  | 'foyer-under-balcony'
-  | 'circle-center'
-  | 'circle-side'
-  | 'choir-behind-stage';
+/** Open acoustic zone descriptor for arbitrary venues. */
+export type AcousticZone = string;
 
 export type SoundSourceMode = 'orchestra' | 'solo' | 'pa-line-array';
+
+export type VenueEnclosureType =
+  | 'enclosed-hall'
+  | 'domed-arena'
+  | 'retractable-roof'
+  | 'open-air-stadium';
+
+/** 6 standard ISO 3382-1 octave bands: 125 Hz, 250 Hz, 500 Hz, 1 kHz, 2 kHz, 4 kHz. */
+export type BandValues = readonly [number, number, number, number, number, number];
+
+export interface AcousticSurfaceMaterial {
+  readonly absorption: BandValues; // 0.0 (reflective) .. 1.0 (absorptive / open sky)
+  readonly scattering: number; // 0.0 (specular) .. 1.0 (diffuse)
+}
+
+export interface VenueSurfaceMaterials {
+  readonly stage: AcousticSurfaceMaterial;
+  readonly walls: AcousticSurfaceMaterial;
+  readonly ceiling: AcousticSurfaceMaterial;
+  readonly floor: AcousticSurfaceMaterial;
+  readonly balcony: AcousticSurfaceMaterial;
+  readonly canopy: AcousticSurfaceMaterial;
+  readonly reverbChamber: AcousticSurfaceMaterial;
+  readonly banner: AcousticSurfaceMaterial;
+}
+
+export interface VenueArchitectureProfile {
+  readonly wallTreatment: 'timber-louvres' | 'concrete-bowl' | 'acoustic-baffles';
+  readonly stageShape: 'semi-circular' | 'rectangular' | 'end-stage' | 'in-the-round';
+  readonly rearStageFeature: 'pipe-organ' | 'led-wall' | 'open-bowl' | 'none';
+  /** Optional relative/public URL to a custom Blender/Meshy .glb shell override. */
+  readonly externalModelUrl?: string;
+  readonly palette: {
+    readonly shellHex: string;
+    readonly woodPrimaryHex: string;
+    readonly woodAccentHex: string;
+    readonly seatFabricHex: string;
+    readonly metalRailHex: string;
+    readonly stageFloorHex: string;
+  };
+}
 
 export interface SoundSourceSpec {
   readonly id: string;
@@ -85,7 +116,7 @@ export interface VenueTierMeta {
 }
 
 export interface BalconySpec {
-  readonly tierId: 'circle-1' | 'circle-2' | 'circle-3';
+  readonly tierId: VenueTierId;
   readonly frontZ: number;
   readonly rearZ: number;
   /** Floor height of the front row (Row A) of the rear center balcony; deeper rows step up via row risers. */
@@ -131,9 +162,10 @@ export interface AcousticPreset {
   readonly id: string;
   readonly name: string;
   readonly description: string;
-  readonly canopyHeightM: number;
+  readonly canopyHeightM: number | null;
   readonly chamberDoorOpenness: number; // 0..1
   readonly bannerAbsorption: number; // 0..1
+  readonly roofOpenRatio: number; // 0 (closed) .. 1 (open sky)
   readonly soundSourceMode: SoundSourceMode;
   readonly targetRt60Sec: number;
 }
@@ -158,12 +190,15 @@ export interface VenueDefinition {
   readonly name: string;
   readonly city: string;
   readonly country: string;
+  readonly enclosureType: VenueEnclosureType;
   readonly architectureStyle: string;
   readonly acousticsDesigner: string;
+  readonly architecture: VenueArchitectureProfile;
+  readonly surfaceMaterials: VenueSurfaceMaterials;
   readonly capacity: VenueCapacity;
   readonly dimensions: VenueDimensions;
   readonly stage: StageSpec;
-  readonly canopy: CanopySpec;
+  readonly canopy: CanopySpec | null;
   readonly balconies: readonly BalconySpec[];
   readonly tiers: readonly VenueTierMeta[];
   readonly acousticPresets: readonly AcousticPreset[];

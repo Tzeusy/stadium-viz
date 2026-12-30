@@ -1,12 +1,27 @@
 # Stadium Viz
 
-Browser-based 3D architectural visualizer and real-time spatial acoustic simulator for stadiums and concert halls worldwide — starting with **Esplanade Concert Hall (Singapore)**.
+Interactive 100% client-side browser-based **3D architectural sightline visualizer** and **real-time spatial acoustic simulator** for concert halls, arenas, and stadiums worldwide — pre-configured with three contrasting Singaporean venues and built to deploy as a static GitHub Pages app.
 
-## Vision
-- **Seat-perspective sightlines ("What is the view from here?"):** Click any seat in 3D or on the synchronized 2D tier map to smoothly fly down to seated eye height with natural/wide/focused FOV presets and A/B seat comparison.
-- **In-browser spatial acoustics ("How does my music sound from here?"):** Upload any audio track (`.mp3`, `.wav`, `.flac`, `.ogg`) or use the built-in dry preview to hear real-time convolution with ray-traced Room Impulse Responses computed from the venue's 3D acoustic geometry (balcony overhangs, movable canopy, coupled reverberation chambers).
-- **AAA browser rendering:** Three.js `WebGPURenderer` + TSL `RenderPipeline` with GTAO ambient occlusion, velocity motion blur, bloom, AgX tone mapping, procedural PBR materials, GPU-instanced seating, and automatic WebGL2 fallback.
-- **Live seat-map extensibility:** Venue-agnostic schema and pluggable `LiveSeatMapAdapter` interface ready for ticketing feeds (SISTIC, Ticketmaster) and future venues worldwide.
+## Featured Singaporean Venues
+
+| Venue | Capacity | Architecture & Acoustic Highlights |
+| --- | --- | --- |
+| **Esplanade Concert Hall** | 1,825 seats | Modified shoebox-with-galleries (`Stalls`, `Foyer Stalls`, `Circle 1–3`, `Choir Stalls`), semi-circular Tasmanian Oak stage, Klais pipe organ, adjustable overhead acoustic canopy, coupled reverberation chambers (`RT60 ~1.6 s – 2.2 s`) |
+| **Singapore Indoor Stadium** | 1,890 seats | Diamond-roof multi-purpose arena (`Arena Floor`, `Lower Bowl`, `Upper Bowl`), cantilevered overhangs, flown line-array PA rigs, concert LED stage wall |
+| **Singapore National Stadium** | 2,100 seats | 310 m free-span **retractable dome roof** (`Pitch Floor`, `Lower Tier`, `Mid Tier`, `Upper Tier`) — slide the dome open/closed in real time to hear & measure acoustics shift from enclosed dome (`~2.4 s`) to open sky (`~1.1 s`) |
+
+All core subsystems (`src/acoustics/`, `src/audio/`, `src/engine/`, `src/query/`, `src/ui/`, `src/adapters/`) are strictly venue-agnostic and driven solely by `VenueDefinition` data (`src/venues/`).
+
+## Key Capabilities
+
+- **Seat-Perspective Sightlines ("What is the view from here?"):** Click any seat in 3D or on the synchronized 2D tier map to smoothly fly down to seated eye height with 35° / 50° / 70° FOV presets, mouse head-look (`±75°` yaw / `±45°` pitch), A/B seat comparison, and shareable seat URLs (`?venue=...&seat=...&preset=...`).
+- **Deep Seat-Level Spatial Acoustics ("How does my music sound from here?"):**
+  - Off-main-thread Web Worker (`src/acoustics/`) running 6-band octave (`125 Hz – 4 kHz`) deterministic ray tracing + 1st-order image-source specular reflections + coupled-chamber Eyring late reverberation against each venue's 3D acoustic proxy mesh.
+  - Full ISO 3382-1 metrics per seat (`RT60`, `EDT`, `C80`, `D50`, `DRR`, `ITDG`, `LF80`, Bass Ratio, 6-band frequency response, Schroeder EDC, slap-back echo risk, overall score), 3D acoustic ray visualization, and venue-wide acoustic heatmaps.
+  - **4 public-domain multi-stem spatial tracks** (*Pachelbel Canon in D*, *Beethoven Symphony No. 9 "Ode to Joy"*, *Bach Cello Suite No. 1 Prelude*, *Satie Gymnopédie No. 1*) whose instruments are positioned dynamically across each venue's stage and convolved through independent per-stem binaural Room Impulse Responses with click-free dual-`ConvolverNode` crossfading and head-yaw tracking — plus drag-and-drop user audio uploads (`.mp3`, `.wav`, `.flac`, `.ogg`, `.m4a`) and Dry / In-Seat bypass.
+- **AAA Browser 3D Engine (`src/engine/`):** Three.js `WebGPURenderer` + TSL `RenderPipeline` (**GTAO + Denoise**, **camera-velocity Motion Blur**, **Bloom**, **AgX tone mapping**, procedural PBR materials, volumetric stage spotlights, automatic WebGL2 fallback, and graceful direct-render degradation) paired with Blender-sculpted `.glb` hero assets (`public/models/concert-seat.glb`, `grand-piano.glb`, `line-array.glb`) and an optional `externalModelUrl` venue override seam.
+- **Natural-Language Command Bar (`Ctrl+K` / `/`):** Deterministic offline parser (`src/query/`) supporting seat jumps, A/B seat comparisons, best-seat recommendations, venue switching, retractable roof / canopy / chamber adjustments, overlay toggles, and audio controls.
+- **Pluggable Live Ticketing Seam (`src/adapters/ticketing/`):** `LiveSeatMapAdapter` boundary with deterministic multi-venue mock live feeds and a fail-closed SISTIC adapter stub.
 
 ## Quick Start
 
@@ -15,10 +30,18 @@ npm install
 npm run dev
 ```
 
-## Verification Commands
+## Verification & Agentic-CI Commands
 
 ```bash
-npm run typecheck
-npm test
-npm run build
+npm run typecheck      # Strict TypeScript check
+npm run guard          # AST layer DAG, zero-skip/retry suite integrity, doc integrity
+npm test               # Full Vitest unit & physics/geometry invariant suite
+npm run test:affected  # Static import-graph affected test runner
+npm run test:profile   # Per-file timing profile & advisory budgets
+npm run build          # Production static bundle (dist/)
+npm run gate:cold      # Hermetic committed-tree offline CI gate
 ```
+
+## Static GitHub Pages Deployment
+
+The repository includes a GitHub Actions workflow at [.github/workflows/deploy-pages.yml](.github/workflows/deploy-pages.yml) configured with Vite relative asset paths (`base: './'`) so every push to `main` builds and publishes the static bundle directly to GitHub Pages (enable **Settings → Pages → Source: GitHub Actions** once on the GitHub repository).

@@ -198,14 +198,20 @@ describe('Esplanade Concert Hall venue model', () => {
     }
 
     for (const preset of venue.acousticPresets) {
-      expect(preset.canopyHeightM).toBeGreaterThanOrEqual(
-        venue.canopy.minHeightM,
-      );
-      expect(preset.canopyHeightM).toBeLessThanOrEqual(venue.canopy.maxHeightM);
+      if (venue.canopy && preset.canopyHeightM !== null) {
+        expect(preset.canopyHeightM).toBeGreaterThanOrEqual(
+          venue.canopy.minHeightM,
+        );
+        expect(preset.canopyHeightM).toBeLessThanOrEqual(
+          venue.canopy.maxHeightM,
+        );
+      }
       expect(preset.chamberDoorOpenness).toBeGreaterThanOrEqual(0);
       expect(preset.chamberDoorOpenness).toBeLessThanOrEqual(1);
       expect(preset.bannerAbsorption).toBeGreaterThanOrEqual(0);
       expect(preset.bannerAbsorption).toBeLessThanOrEqual(1);
+      expect(preset.roofOpenRatio).toBeGreaterThanOrEqual(0);
+      expect(preset.roofOpenRatio).toBeLessThanOrEqual(1);
     }
 
     const symphonic = venue.acousticPresets.find((p) => p.id === 'symphonic')!;
@@ -216,7 +222,7 @@ describe('Esplanade Concert Hall venue model', () => {
     expect(symphonic.targetRt60Sec).toBeLessThanOrEqual(2.2);
     expect(chamber.targetRt60Sec).toBeGreaterThanOrEqual(1.55);
     expect(chamber.targetRt60Sec).toBeLessThan(symphonic.targetRt60Sec);
-    expect(chamber.canopyHeightM).toBeLessThan(symphonic.canopyHeightM);
+    expect(chamber.canopyHeightM!).toBeLessThan(symphonic.canopyHeightM!);
     expect(amplified.soundSourceMode).toBe('pa-line-array');
   });
 

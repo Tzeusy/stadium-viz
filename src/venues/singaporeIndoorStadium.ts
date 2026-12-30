@@ -1,0 +1,797 @@
+import type {
+  AcousticPreset,
+  AcousticZone,
+  BalconySpec,
+  PriceCategory,
+  Seat,
+  SeatSightline,
+  SightlineQuality,
+  StageSpec,
+  Vec3,
+  VenueArchitectureProfile,
+  VenueDefinition,
+  VenueDimensions,
+  VenueSurfaceMaterials,
+  VenueTierId,
+  VenueTierMeta,
+} from './types';
+
+const SEATED_EYE_OFFSET_M = 1.18;
+
+function deepFreeze<T>(obj: T): T {
+  if (obj && typeof obj === 'object') {
+    Object.freeze(obj);
+    for (const value of Object.values(obj as Record<string, unknown>)) {
+      deepFreeze(value);
+    }
+  }
+  return obj;
+}
+
+function normalizeVec3(v: Vec3): Vec3 {
+  const len = Math.hypot(v.x, v.y, v.z);
+  if (len === 0) {
+    throw new RangeError('Cannot normalize zero-length direction vector.');
+  }
+  return { x: v.x / len, y: v.y / len, z: v.z / len };
+}
+
+const DIMENSIONS: VenueDimensions = deepFreeze({
+  widthM: 76,
+  minZM: -26,
+  maxZM: 56,
+  ceilingHeightM: 32,
+  hallVolumeM3: 145000,
+  reverbChamberVolumeM3: 0,
+});
+
+const STAGE_FOCUS: Vec3 = deepFreeze({ x: 0, y: 3.2, z: -9.5 });
+
+const STAGE: StageSpec = deepFreeze({
+  widthM: 28.0,
+  depthM: 14.0,
+  heightM: 1.8,
+  frontEdgeZ: -4.0,
+  focusPoint: STAGE_FOCUS,
+  orchestraSources: [
+    {
+      id: 'arena-ens-left',
+      label: 'Acoustic Ensemble Left',
+      position: { x: -5.5, y: 2.8, z: -7.5 },
+      direction: normalizeVec3({ x: 0.2, y: 0.15, z: 0.97 }),
+      directivityExponent: 0.6,
+      weight: 0.35,
+      pan: -0.6,
+    },
+    {
+      id: 'arena-ens-center',
+      label: 'Lead Vocal & Strings Center',
+      position: { x: 0.0, y: 3.0, z: -9.0 },
+      direction: normalizeVec3({ x: 0.0, y: 0.15, z: 0.99 }),
+      directivityExponent: 0.7,
+      weight: 0.3,
+      pan: 0.0,
+    },
+    {
+      id: 'arena-ens-right',
+      label: 'Acoustic Ensemble Right',
+      position: { x: 5.5, y: 2.8, z: -7.5 },
+      direction: normalizeVec3({ x: -0.2, y: 0.15, z: 0.97 }),
+      directivityExponent: 0.6,
+      weight: 0.35,
+      pan: 0.6,
+    },
+  ],
+  soloSources: [
+    {
+      id: 'arena-solo-center',
+      label: 'Center Stage Soloist',
+      position: { x: 0.0, y: 2.9, z: -7.2 },
+      direction: normalizeVec3({ x: 0.0, y: 0.2, z: 0.98 }),
+      directivityExponent: 0.5,
+      weight: 1.0,
+      pan: 0.0,
+    },
+  ],
+  paSources: [
+    {
+      id: 'arena-pa-main-l',
+      label: 'Flown Main Line Array Left',
+      position: { x: -11.5, y: 12.5, z: -3.2 },
+      direction: normalizeVec3({ x: 0.14, y: -0.22, z: 0.965 }),
+      directivityExponent: 1.8,
+      weight: 0.38,
+      pan: -0.85,
+    },
+    {
+      id: 'arena-pa-main-r',
+      label: 'Flown Main Line Array Right',
+      position: { x: 11.5, y: 12.5, z: -3.2 },
+      direction: normalizeVec3({ x: -0.14, y: -0.22, z: 0.965 }),
+      directivityExponent: 1.8,
+      weight: 0.38,
+      pan: 0.85,
+    },
+    {
+      id: 'arena-pa-outfill-l',
+      label: 'Side Bowl Outfill Array Left',
+      position: { x: -14.5, y: 11.8, z: -1.5 },
+      direction: normalizeVec3({ x: -0.62, y: -0.24, z: 0.75 }),
+      directivityExponent: 1.5,
+      weight: 0.12,
+      pan: -0.95,
+    },
+    {
+      id: 'arena-pa-outfill-r',
+      label: 'Side Bowl Outfill Array Right',
+      position: { x: 14.5, y: 11.8, z: -1.5 },
+      direction: normalizeVec3({ x: 0.62, y: -0.24, z: 0.75 }),
+      directivityExponent: 1.5,
+      weight: 0.12,
+      pan: 0.95,
+    },
+  ],
+});
+
+const BALCONIES: readonly BalconySpec[] = deepFreeze([
+  {
+    tierId: 'upper-bowl',
+    frontZ: 36.5,
+    rearZ: 54.0,
+    frontY: 11.3,
+    rearY: 20.1,
+    soffitFrontY: 11.0,
+    soffitRearY: 15.2,
+    sideInnerX: 26.0,
+    sideOuterX: 37.0,
+    sideStartZ: -6.0,
+    sideEndZ: 36.5,
+    sideFrontY: 11.9,
+    sideRearY: 17.6,
+    sideSoffitY: 11.2,
+  },
+]);
+
+const ARCHITECTURE_PROFILE: VenueArchitectureProfile = deepFreeze({
+  wallTreatment: 'acoustic-baffles',
+  stageShape: 'end-stage',
+  rearStageFeature: 'led-wall',
+  palette: {
+    shellHex: '#12151c',
+    woodPrimaryHex: '#2a313e',
+    woodAccentHex: '#1d222c',
+    seatFabricHex: '#8e1f2d',
+    metalRailHex: '#a8b2c1',
+    stageFloorHex: '#23262e',
+  },
+});
+
+/** Physical 6-band octave absorption [125, 250, 500, 1k, 2k, 4k Hz] for domed arena surfaces. */
+const SURFACE_MATERIALS: VenueSurfaceMaterials = deepFreeze({
+  stage: {
+    absorption: [0.12, 0.1, 0.09, 0.09, 0.1, 0.12],
+    scattering: 0.2,
+  },
+  walls: {
+    absorption: [0.1, 0.12, 0.14, 0.15, 0.16, 0.18],
+    scattering: 0.45,
+  },
+  ceiling: {
+    absorption: [0.14, 0.15, 0.17, 0.18, 0.2, 0.22],
+    scattering: 0.35,
+  },
+  floor: {
+    absorption: [0.32, 0.42, 0.52, 0.56, 0.58, 0.56],
+    scattering: 0.62,
+  },
+  balcony: {
+    absorption: [0.08, 0.08, 0.09, 0.1, 0.11, 0.12],
+    scattering: 0.3,
+  },
+  canopy: {
+    absorption: [0.1, 0.1, 0.1, 0.1, 0.1, 0.1],
+    scattering: 0.15,
+  },
+  reverbChamber: {
+    absorption: [0.08, 0.08, 0.09, 0.1, 0.11, 0.12],
+    scattering: 0.45,
+  },
+  banner: {
+    absorption: [0.35, 0.62, 0.86, 0.92, 0.92, 0.9],
+    scattering: 0.72,
+  },
+});
+
+const ACOUSTIC_PRESETS: readonly AcousticPreset[] = deepFreeze([
+  {
+    id: 'concert-pa',
+    name: 'Arena Concert (PA)',
+    description:
+      'Flown stereo main & outfill line arrays under the diamond space-frame roof with moderate perimeter banners.',
+    canopyHeightM: null,
+    chamberDoorOpenness: 0,
+    bannerAbsorption: 0.35,
+    roofOpenRatio: 0,
+    soundSourceMode: 'pa-line-array',
+    targetRt60Sec: 2.1,
+  },
+  {
+    id: 'acoustic-unplugged',
+    name: 'Acoustic Unplugged',
+    description:
+      'Lower-volume acoustic ensemble on end-stage with heavy perimeter acoustic drapery deployed to tame arena bloom.',
+    canopyHeightM: null,
+    chamberDoorOpenness: 0,
+    bannerAbsorption: 0.75,
+    roofOpenRatio: 0,
+    soundSourceMode: 'orchestra',
+    targetRt60Sec: 1.65,
+  },
+]);
+
+function round3(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
+function padSeatNumber(num: number): string {
+  return num < 10 ? `0${num}` : `${num}`;
+}
+
+function rowLetter(index: number): string {
+  return String.fromCharCode(65 + index);
+}
+
+function checkBalconyOverhang(
+  upper: BalconySpec,
+  pos: Vec3,
+  eyeY: number,
+): { underOverhang: boolean; clearanceM: number | null } {
+  const absX = Math.abs(pos.x);
+
+  if (
+    pos.z >= upper.frontZ &&
+    pos.z <= upper.rearZ &&
+    absX <= upper.sideOuterX
+  ) {
+    const t = Math.min(
+      1,
+      Math.max(0, (pos.z - upper.frontZ) / (upper.rearZ - upper.frontZ)),
+    );
+    const soffitY =
+      upper.soffitFrontY + t * (upper.soffitRearY - upper.soffitFrontY);
+    return { underOverhang: true, clearanceM: round3(soffitY - eyeY) };
+  }
+
+  if (
+    absX >= upper.sideInnerX &&
+    absX <= upper.sideOuterX &&
+    pos.z >= upper.sideStartZ &&
+    pos.z <= upper.sideEndZ
+  ) {
+    return {
+      underOverhang: true,
+      clearanceM: round3(upper.sideSoffitY - eyeY),
+    };
+  }
+
+  return { underOverhang: false, clearanceM: null };
+}
+
+function computeOverhangClearance(
+  tierId: VenueTierId,
+  pos: Vec3,
+): { underOverhang: boolean; clearanceM: number | null } {
+  if (tierId === 'lower-bowl') {
+    const eyeY = pos.y + SEATED_EYE_OFFSET_M;
+    return checkBalconyOverhang(BALCONIES[0]!, pos, eyeY);
+  }
+  return { underOverhang: false, clearanceM: null };
+}
+
+function buildSightline(
+  tierId: VenueTierId,
+  isSideBowl: boolean,
+  pos: Vec3,
+  eye: Vec3,
+): { sightline: SeatSightline; yawRad: number; pitchRad: number } {
+  const dx = STAGE_FOCUS.x - eye.x;
+  const dy = STAGE_FOCUS.y - eye.y;
+  const dz = STAGE_FOCUS.z - eye.z;
+  const horizDist = Math.hypot(dx, dz);
+  const dist = Math.hypot(dx, dy, dz);
+
+  const yawRad = Math.atan2(dx, dz);
+  const pitchRad = Math.atan2(dy, horizDist);
+
+  const horizontalAngleDeg = round3(
+    (Math.atan2(Math.abs(dx), Math.abs(dz)) * 180) / Math.PI,
+  );
+  const verticalAngleDeg = round3((pitchRad * 180) / Math.PI);
+
+  const { underOverhang, clearanceM } = computeOverhangClearance(tierId, pos);
+
+  let quality: SightlineQuality;
+  let note: string;
+
+  if (underOverhang) {
+    quality = 'under-balcony';
+    note = `Under upper bowl overhang (${clearanceM?.toFixed(2)} m above eye height); shielded from upper dome reflections with tighter low-mid punch.`;
+  } else if (isSideBowl) {
+    quality = 'side-angle';
+    note =
+      'Angled side arena bowl perspective with close proximity to stage and outfill line arrays.';
+  } else if (tierId === 'upper-bowl') {
+    quality = 'elevated';
+    note =
+      'Steep upper arena vantage overlooking the full end-stage LED wall and floor crowd beneath the diamond roof truss.';
+  } else {
+    quality = 'unobstructed';
+    note =
+      'Direct unobstructed frontal sightline to the arena end-stage and flown stereo line arrays.';
+  }
+
+  return {
+    yawRad: round3(yawRad),
+    pitchRad: round3(pitchRad),
+    sightline: {
+      distanceToStageM: round3(dist),
+      horizontalAngleDeg,
+      verticalAngleDeg,
+      underOverhang,
+      overhangClearanceM: clearanceM,
+      quality,
+      note,
+    },
+  };
+}
+
+function classifyPriceCategory(
+  tierId: VenueTierId,
+  rowIndex: number,
+  isCenter: boolean,
+  isSideBowl: boolean,
+): PriceCategory {
+  if (tierId === 'arena-floor') {
+    if (rowIndex <= 9 && isCenter) return 'CAT1';
+    if (rowIndex <= 11) return 'CAT2';
+    return 'CAT3';
+  }
+  if (tierId === 'lower-bowl') {
+    if (!isSideBowl && rowIndex <= 4 && isCenter) return 'CAT1';
+    if (rowIndex <= 5) return 'CAT2';
+    return 'CAT3';
+  }
+  if (!isSideBowl && rowIndex <= 2 && isCenter) return 'CAT3';
+  return rowIndex <= 3 ? 'CAT4' : 'CAT5';
+}
+
+function classifyAcousticZone(
+  tierId: VenueTierId,
+  rowIndex: number,
+  isSideBowl: boolean,
+  underOverhang: boolean,
+): AcousticZone {
+  if (tierId === 'arena-floor') {
+    return rowIndex < 8 ? 'floor-front' : 'floor-rear';
+  }
+  if (tierId === 'lower-bowl') {
+    if (underOverhang) return 'lower-bowl-under-overhang';
+    return isSideBowl ? 'lower-bowl-side' : 'lower-bowl-center';
+  }
+  return isSideBowl ? 'upper-bowl-side' : 'upper-bowl-rear';
+}
+
+function makeThreeBlockRowPositions(
+  leftCount: number,
+  centerCount: number,
+  rightCount: number,
+  seatPitchM: number,
+  aisleWidthM: number,
+): Array<{ x: number; block: 'L' | 'C' | 'R'; seatNum: number }> {
+  const result: Array<{ x: number; block: 'L' | 'C' | 'R'; seatNum: number }> =
+    [];
+  const centerHalfWidth = ((centerCount - 1) * seatPitchM) / 2;
+  let seatNum = 1;
+
+  const leftInnerEdge = -(centerHalfWidth + aisleWidthM);
+  for (let i = 0; i < leftCount; i++) {
+    const offsetFromInner = (leftCount - 1 - i) * seatPitchM;
+    result.push({
+      x: leftInnerEdge - offsetFromInner,
+      block: 'L',
+      seatNum: seatNum++,
+    });
+  }
+
+  for (let i = 0; i < centerCount; i++) {
+    result.push({
+      x: -centerHalfWidth + i * seatPitchM,
+      block: 'C',
+      seatNum: seatNum++,
+    });
+  }
+
+  const rightInnerEdge = centerHalfWidth + aisleWidthM;
+  for (let i = 0; i < rightCount; i++) {
+    result.push({
+      x: rightInnerEdge + i * seatPitchM,
+      block: 'R',
+      seatNum: seatNum++,
+    });
+  }
+
+  return result;
+}
+
+function toMap2D(x: number, z: number): { x: number; y: number } {
+  const nx = (x + DIMENSIONS.widthM / 2) / DIMENSIONS.widthM;
+  const ny = (z - DIMENSIONS.minZM) / (DIMENSIONS.maxZM - DIMENSIONS.minZM);
+  return { x: round3(nx), y: round3(ny) };
+}
+
+export function createSingaporeIndoorStadium(): VenueDefinition {
+  const seats: Seat[] = [];
+  let nextIndex = 0;
+
+  const pushSeat = (params: {
+    id: string;
+    tierId: VenueTierId;
+    sectionId: string;
+    sectionLabel: string;
+    row: string;
+    rowIndex: number;
+    number: number;
+    label: string;
+    pos: Vec3;
+    isCenter: boolean;
+    isSideBowl: boolean;
+  }): void => {
+    const pos: Vec3 = {
+      x: round3(params.pos.x),
+      y: round3(params.pos.y),
+      z: round3(params.pos.z),
+    };
+    const eye: Vec3 = {
+      x: pos.x,
+      y: round3(pos.y + SEATED_EYE_OFFSET_M),
+      z: pos.z,
+    };
+    const { sightline, yawRad, pitchRad } = buildSightline(
+      params.tierId,
+      params.isSideBowl,
+      pos,
+      eye,
+    );
+
+    seats.push({
+      id: params.id,
+      instanceIndex: nextIndex++,
+      tierId: params.tierId,
+      sectionId: params.sectionId,
+      sectionLabel: params.sectionLabel,
+      row: params.row,
+      number: params.number,
+      label: params.label,
+      position: pos,
+      eyePosition: eye,
+      facingYawRad: yawRad,
+      facingPitchRad: pitchRad,
+      map2D: toMap2D(pos.x, pos.z),
+      sightline,
+      priceCategory: classifyPriceCategory(
+        params.tierId,
+        params.rowIndex,
+        params.isCenter,
+        params.isSideBowl,
+      ),
+      acousticZone: classifyAcousticZone(
+        params.tierId,
+        params.rowIndex,
+        params.isSideBowl,
+        sightline.underOverhang,
+      ),
+    });
+  };
+
+  // 1. ARENA FLOOR (16 rows A-P, 30 seats/row = 480 seats)
+  for (let rowIndex = 0; rowIndex < 16; rowIndex++) {
+    const row = rowLetter(rowIndex);
+    const z = 1.5 + rowIndex * 1.35;
+    const floorY = rowIndex * 0.06;
+    const entries = makeThreeBlockRowPositions(8, 14, 8, 0.85, 1.5);
+    for (const e of entries) {
+      const sectionId = `AF-${e.block}`;
+      const sectionLabel =
+        e.block === 'L'
+          ? 'Arena Floor Left'
+          : e.block === 'C'
+            ? 'Arena Floor Center'
+            : 'Arena Floor Right';
+      pushSeat({
+        id: `AF-${row}-${padSeatNumber(e.seatNum)}`,
+        tierId: 'arena-floor',
+        sectionId,
+        sectionLabel,
+        row,
+        rowIndex,
+        number: e.seatNum,
+        label: `Arena Floor Row ${row} Seat ${e.seatNum}`,
+        pos: { x: e.x, y: floorY, z },
+        isCenter: e.block === 'C',
+        isSideBowl: false,
+      });
+    }
+  }
+
+  // 2. LOWER BOWL (Curved U-bowl surrounding 3 sides; rear/outer rows under upper-bowl overhang)
+  // 2a. Left & Right Lower Bowl Sides (10 rows x 18 seats x 2 = 360 seats)
+  const lowerSideConfigs: Array<{
+    side: 'L' | 'R';
+    sign: -1 | 1;
+    label: string;
+  }> = [
+    { side: 'L', sign: -1, label: 'Lower Bowl Left' },
+    { side: 'R', sign: 1, label: 'Lower Bowl Right' },
+  ];
+
+  for (const sc of lowerSideConfigs) {
+    for (let rowIndex = 0; rowIndex < 10; rowIndex++) {
+      const row = rowLetter(rowIndex);
+      const x = sc.sign * (17.0 + rowIndex * 1.6);
+      const y = 2.0 + rowIndex * 0.48;
+      const seatCount = 18;
+      const zStart = -4.0;
+      const zEnd = 23.5;
+      const stepZ = (zEnd - zStart) / (seatCount - 1);
+      for (let i = 0; i < seatCount; i++) {
+        const seatNum = i + 1;
+        const z = zStart + i * stepZ;
+        pushSeat({
+          id: `LB-${sc.side}-${row}-${padSeatNumber(seatNum)}`,
+          tierId: 'lower-bowl',
+          sectionId: `LB-${sc.side}`,
+          sectionLabel: sc.label,
+          row,
+          rowIndex,
+          number: seatNum,
+          label: `${sc.label} Row ${row} Seat ${seatNum}`,
+          pos: { x, y, z },
+          isCenter: false,
+          isSideBowl: true,
+        });
+      }
+    }
+  }
+
+  // 2b. Lower Bowl Rear Center (10 rows x 26 seats = 260 seats; rows G-J under upper-bowl)
+  for (let rowIndex = 0; rowIndex < 10; rowIndex++) {
+    const row = rowLetter(rowIndex);
+    const baseZ = 27.5 + rowIndex * 1.65;
+    const y = 2.0 + rowIndex * 0.48;
+    const entries = makeThreeBlockRowPositions(7, 12, 7, 1.05, 1.5);
+    for (const e of entries) {
+      const curveZ = -0.004 * e.x * e.x;
+      pushSeat({
+        id: `LB-C-${row}-${padSeatNumber(e.seatNum)}`,
+        tierId: 'lower-bowl',
+        sectionId: 'LB-C',
+        sectionLabel: 'Lower Bowl Center',
+        row,
+        rowIndex,
+        number: e.seatNum,
+        label: `Lower Bowl Center Row ${row} Seat ${e.seatNum}`,
+        pos: { x: e.x, y, z: baseZ + curveZ },
+        isCenter: e.block === 'C',
+        isSideBowl: false,
+      });
+    }
+  }
+
+  // 2c. Lower Bowl Curved Corners (10 rows, 75 seats/corner x 2 = 150 seats)
+  const lowerCornerCounts = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+  const lowerCornerConfigs: Array<{
+    code: 'CL' | 'CR';
+    sign: -1 | 1;
+    label: string;
+  }> = [
+    { code: 'CL', sign: -1, label: 'Lower Bowl Rear-Left Corner' },
+    { code: 'CR', sign: 1, label: 'Lower Bowl Rear-Right Corner' },
+  ];
+
+  for (const cc of lowerCornerConfigs) {
+    for (let rowIndex = 0; rowIndex < lowerCornerCounts.length; rowIndex++) {
+      const row = rowLetter(rowIndex);
+      const count = lowerCornerCounts[rowIndex]!;
+      const radius = 2.8 + rowIndex * 1.62;
+      const y = 2.0 + rowIndex * 0.48;
+      const thetaStart = (15 * Math.PI) / 180;
+      const thetaEnd = (75 * Math.PI) / 180;
+      const stepTheta = (thetaEnd - thetaStart) / (count - 1);
+      for (let i = 0; i < count; i++) {
+        const seatNum = i + 1;
+        const theta = thetaStart + i * stepTheta;
+        const x = cc.sign * (16.0 + radius * Math.cos(theta));
+        const z = 25.0 + radius * Math.sin(theta);
+        pushSeat({
+          id: `LB-${cc.code}-${row}-${padSeatNumber(seatNum)}`,
+          tierId: 'lower-bowl',
+          sectionId: `LB-${cc.code}`,
+          sectionLabel: cc.label,
+          row,
+          rowIndex,
+          number: seatNum,
+          label: `${cc.label} Row ${row} Seat ${seatNum}`,
+          pos: { x, y, z },
+          isCenter: false,
+          isSideBowl: true,
+        });
+      }
+    }
+  }
+
+  // 3. UPPER BOWL (Steep elevated stands overhanging rear/outer lower bowl)
+  const upperBaseY = 12.6;
+
+  // 3a. Upper Bowl Left & Right Sides (6 rows x 24 seats x 2 = 288 seats)
+  const upperSideConfigs: Array<{
+    side: 'L' | 'R';
+    sign: -1 | 1;
+    label: string;
+  }> = [
+    { side: 'L', sign: -1, label: 'Upper Bowl Left' },
+    { side: 'R', sign: 1, label: 'Upper Bowl Right' },
+  ];
+
+  for (const sc of upperSideConfigs) {
+    for (let rowIndex = 0; rowIndex < 6; rowIndex++) {
+      const row = rowLetter(rowIndex);
+      const x = sc.sign * (27.2 + rowIndex * 1.65);
+      const y = upperBaseY + rowIndex * 0.92;
+      const seatCount = 24;
+      const zStart = -4.5;
+      const zEnd = 34.0;
+      const stepZ = (zEnd - zStart) / (seatCount - 1);
+      for (let i = 0; i < seatCount; i++) {
+        const seatNum = i + 1;
+        const z = zStart + i * stepZ;
+        pushSeat({
+          id: `UB-${sc.side}-${row}-${padSeatNumber(seatNum)}`,
+          tierId: 'upper-bowl',
+          sectionId: `UB-${sc.side}`,
+          sectionLabel: sc.label,
+          row,
+          rowIndex,
+          number: seatNum,
+          label: `${sc.label} Row ${row} Seat ${seatNum}`,
+          pos: { x, y, z },
+          isCenter: false,
+          isSideBowl: true,
+        });
+      }
+    }
+  }
+
+  // 3b. Upper Bowl Rear Center (8 rows x 34 seats = 272 seats)
+  for (let rowIndex = 0; rowIndex < 8; rowIndex++) {
+    const row = rowLetter(rowIndex);
+    const baseZ = 38.2 + rowIndex * 1.75;
+    const y = upperBaseY + rowIndex * 0.92;
+    const entries = makeThreeBlockRowPositions(9, 16, 9, 1.22, 1.6);
+    for (const e of entries) {
+      const curveZ = -0.002 * e.x * e.x;
+      pushSeat({
+        id: `UB-C-${row}-${padSeatNumber(e.seatNum)}`,
+        tierId: 'upper-bowl',
+        sectionId: 'UB-C',
+        sectionLabel: 'Upper Bowl Center',
+        row,
+        rowIndex,
+        number: e.seatNum,
+        label: `Upper Bowl Center Row ${row} Seat ${e.seatNum}`,
+        pos: { x: e.x, y, z: baseZ + curveZ },
+        isCenter: e.block === 'C',
+        isSideBowl: false,
+      });
+    }
+  }
+
+  // 3c. Upper Bowl Curved Corners (6 rows, 40 seats/corner x 2 = 80 seats)
+  const upperCornerCounts = [3, 5, 6, 7, 9, 10];
+  const upperCornerConfigs: Array<{
+    code: 'CL' | 'CR';
+    sign: -1 | 1;
+    label: string;
+  }> = [
+    { code: 'CL', sign: -1, label: 'Upper Bowl Rear-Left Corner' },
+    { code: 'CR', sign: 1, label: 'Upper Bowl Rear-Right Corner' },
+  ];
+
+  for (const cc of upperCornerConfigs) {
+    for (let rowIndex = 0; rowIndex < upperCornerCounts.length; rowIndex++) {
+      const row = rowLetter(rowIndex);
+      const count = upperCornerCounts[rowIndex]!;
+      const radius = 3.5 + rowIndex * 1.75;
+      const y = upperBaseY + rowIndex * 0.92;
+      const thetaStart = (15 * Math.PI) / 180;
+      const thetaEnd = (75 * Math.PI) / 180;
+      const stepTheta = (thetaEnd - thetaStart) / (count - 1);
+      for (let i = 0; i < count; i++) {
+        const seatNum = i + 1;
+        const theta = thetaStart + i * stepTheta;
+        const x = cc.sign * (24.0 + radius * Math.cos(theta));
+        const z = 35.5 + radius * Math.sin(theta);
+        pushSeat({
+          id: `UB-${cc.code}-${row}-${padSeatNumber(seatNum)}`,
+          tierId: 'upper-bowl',
+          sectionId: `UB-${cc.code}`,
+          sectionLabel: cc.label,
+          row,
+          rowIndex,
+          number: seatNum,
+          label: `${cc.label} Row ${row} Seat ${seatNum}`,
+          pos: { x, y, z },
+          isCenter: false,
+          isSideBowl: true,
+        });
+      }
+    }
+  }
+
+  const countByTier = (tierId: VenueTierId): number =>
+    seats.filter((s) => s.tierId === tierId).length;
+
+  const tiers: readonly VenueTierMeta[] = [
+    {
+      id: 'arena-floor',
+      name: 'Arena Floor',
+      shortCode: 'AF',
+      levelIndex: 0,
+      description:
+        'Flat to gently raked concert floor seats close to the end-stage and flown line-array sweet spot.',
+      seatCount: countByTier('arena-floor'),
+    },
+    {
+      id: 'lower-bowl',
+      name: 'Lower Bowl',
+      shortCode: 'LB',
+      levelIndex: 1,
+      description:
+        'Curved U-shaped arena lower tier wrapping three sides of the floor, with rear rows tucked beneath the upper bowl overhang.',
+      seatCount: countByTier('lower-bowl'),
+    },
+    {
+      id: 'upper-bowl',
+      name: 'Upper Bowl',
+      shortCode: 'UB',
+      levelIndex: 2,
+      description:
+        'Steep elevated arena stands beneath the iconic Kenzo Tange diamond space-frame roof with sweeping end-stage sightlines.',
+      seatCount: countByTier('upper-bowl'),
+    },
+  ];
+
+  return {
+    id: 'singapore-indoor-stadium',
+    name: 'Singapore Indoor Stadium',
+    city: 'Singapore',
+    country: 'Singapore',
+    enclosureType: 'domed-arena',
+    architectureStyle: 'Diamond-Roof Multi-Purpose Arena',
+    acousticsDesigner: 'Kenzo Tange & Associates / RSP Acoustics',
+    architecture: ARCHITECTURE_PROFILE,
+    surfaceMaterials: SURFACE_MATERIALS,
+    capacity: {
+      standard: seats.length,
+      choir: 0,
+      total: seats.length,
+    },
+    dimensions: DIMENSIONS,
+    stage: STAGE,
+    canopy: null,
+    balconies: BALCONIES,
+    tiers,
+    acousticPresets: ACOUSTIC_PRESETS,
+    defaultSeatId: 'LB-C-C-13',
+    seats,
+  };
+}

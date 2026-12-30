@@ -1,8 +1,1719 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Building2,
+  Check,
+  ChevronDown,
+  Compass,
+  Eye,
+  Link2,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from 'lucide-react';
+import {
+  AcousticSimulationClient,
+  type AcousticRuntimeConfig,
+  type SeatAcousticAnalysis,
+  type VenueAcousticHeatmap,
+} from '../acoustics';
+import {
+  MockLiveSeatMapAdapter,
+  type LiveEventSeatMap,
+} from '../adapters/ticketing';
+import {
+  getSpatialTrackById,
+  PUBLIC_DOMAIN_SPATIAL_TRACKS,
+  resolveStemSoundSource,
+  SpatialAudioEngine,
+  type AudioPlaybackState,
+} from '../audio';
+import {
+  DEFAULT_GRAPHICS_SETTINGS,
+  VenueViewportEngine,
+  type AcousticHeatmapMetric,
+  type CameraMode,
+  type GraphicsSettings,
+  type RendererTelemetry,
+  type SeatColorMode,
+  type StageSoundSourceBeacon,
+} from '../engine';
+import type { ParsedQueryIntent, QueryContext } from '../query';
+import { buildSeatIndex, getVenueById, listVenues } from '../venues/registry';
+import type {
+  AcousticPreset,
+  Seat,
+  VenueDefinition,
+  VenueSummary,
+} from '../venues/types';
+import { AcousticInspector } from './AcousticInspector';
+import { AudioDeck } from './AudioDeck';
+import { GraphicsPopover } from './GraphicsPopover';
+import { QueryBar, type QueryOutcomeBanner } from './QueryBar';
+import { SeatMap2D } from './SeatMap2D';
+
+const FOV_OPTIONS = [35, 50, 70] as const;
+
+const DEFAULT_TELEMETRY: RendererTelemetry = {
+  backend: 'webgl2',
+  fps: 0,
+  drawCalls: 0,
+  seatCount: 0,
+  activeCameraMode: 'overview',
+  degradedPipeline: false,
+};
+
+const INITIAL_AUDIO_STATE: AudioPlaybackState = {
+  isPlaying: false,
+  currentTimeSec: 0,
+  durationSec: PUBLIC_DOMAIN_SPATIAL_TRACKS[0]?.durationSec ?? 0,
+  track: null,
+  bypassHall: false,
+  volume: 0.85,
+  wetMix: 0.92,
+};
+
+const DEFAULT_STAGE_BEACON_COLORS = [
+  '#f5b041',
+  '#38bdf8',
+  '#a78bfa',
+  '#34d399',
+  '#fb7185',
+] as const;
+
+function buildConfigFromPreset(
+  venue: VenueDefinition,
+  preset: AcousticPreset | undefined,
+): AcousticRuntimeConfig {
+  const canopyHeightM = venue.canopy
+    ? (preset?.canopyHeightM ?? venue.canopy.defaultHeightM)
+    : null;
+  const chamberDoorOpenness =
+    venue.dimensions.reverbChamberVolumeM3 > 0
+      ? (preset?.chamberDoorOpenness ?? 0.5)
+      : 0;
+  const roofOpenRatio =
+    venue.enclosureType === 'retractable-roof'
+      ? (preset?.roofOpenRatio ?? 0)
+      : 0;
+
+  return {
+    canopyHeightM,
+    chamberDoorOpenness,
+    bannerAbsorption: preset?.bannerAbsorption ?? 0.15,
+    roofOpenRatio,
+    soundSourceMode: preset?.soundSourceMode ?? 'orchestra',
+  };
+}
+
+function resolveInitialState(venues: readonly VenueSummary[]): {
+  venue: VenueDefinition;
+  seatId: string;
+  presetId: string | null;
+  acousticConfig: AcousticRuntimeConfig;
+} {
+  const params =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search)
+      : new URLSearchParams();
+
+  const requestedVenueId = params.get('venue');
+  const requestedSeatId = params.get('seat');
+  const requestedPresetId = params.get('preset');
+
+  const fallbackId = venues[0]?.id ?? '';
+  const venue =
+    (requestedVenueId ? getVenueById(requestedVenueId) : undefined) ??
+    getVenueById(fallbackId);
+
+  if (!venue) {
+    throw new Error('Venue registry is empty; cannot initialize application.');
+  }
+
+  const seatMap = buildSeatIndex(venue);
+  const seatId =
+    requestedSeatId && seatMap.has(requestedSeatId)
+      ? requestedSeatId
+      : venue.defaultSeatId;
+
+  const preset =
+    (requestedPresetId
+      ? venue.acousticPresets.find((p) => p.id === requestedPresetId)
+      : undefined) ?? venue.acousticPresets[0];
+
+  return {
+    venue,
+    seatId,
+    presetId: preset?.id ?? null,
+    acousticConfig: buildConfigFromPreset(venue, preset),
+  };
+}
+
+function detectReducedMotion(): boolean {
+  if (typeof window === 'undefined' || !window.matchMedia) return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return target.isContentEditable;
+}
+
+function isInteractiveControl(target: EventTarget | null): boolean {
+  if (isEditableElement(target)) return true;
+  if (!(target instanceof HTMLElement)) return false;
+  return Boolean(
+    target.closest(
+      'button, a[href], summary, [role="button"], [role="switch"], [role="tab"]',
+    ),
+  );
+}
+
+function buildVenueStageBeacons(
+  venue: VenueDefinition,
+  config: AcousticRuntimeConfig,
+  publicTrackId: string | null,
+): readonly StageSoundSourceBeacon[] {
+  if (config.soundSourceMode === 'pa-line-array') {
+    return venue.stage.paSources.map((src, idx) => ({
+      id: src.id,
+      label: src.label,
+      position: src.position,
+      colorHex:
+        DEFAULT_STAGE_BEACON_COLORS[idx % DEFAULT_STAGE_BEACON_COLORS.length],
+      weight: src.weight,
+    }));
+  }
+
+  const publicTrack = publicTrackId
+    ? getSpatialTrackById(publicTrackId)
+    : undefined;
+  if (publicTrack) {
+    return publicTrack.stems.map((stem) => {
+      const resolved = resolveStemSoundSource(
+        stem,
+        venue.stage,
+        publicTrack.stems.length,
+      );
+      return {
+        id: stem.id,
+        label: stem.label,
+        position: resolved.position,
+        colorHex: stem.colorHex,
+        weight: resolved.weight,
+      };
+    });
+  }
+
+  const sourceList =
+    config.soundSourceMode === 'solo'
+      ? venue.stage.soloSources
+      : venue.stage.orchestraSources;
+
+  return sourceList.map((src, idx) => ({
+    id: src.id,
+    label: src.label,
+    position: src.position,
+    colorHex:
+      DEFAULT_STAGE_BEACON_COLORS[idx % DEFAULT_STAGE_BEACON_COLORS.length],
+    weight: src.weight,
+  }));
+}
+
 export function App() {
+  const availableVenues = useMemo(() => listVenues(), []);
+  const initial = useMemo(
+    () => resolveInitialState(availableVenues),
+    [availableVenues],
+  );
+
+  // Core Venue & Seat State
+  const [venue, setVenue] = useState<VenueDefinition>(initial.venue);
+  const [selectedSeatId, setSelectedSeatId] = useState<string>(initial.seatId);
+  const [hoveredSeatId, setHoveredSeatId] = useState<string | null>(null);
+  const [compareSeatAId, setCompareSeatAId] = useState<string | null>(null);
+  const [compareSeatBId, setCompareSeatBId] = useState<string | null>(null);
+
+  // Viewport & Graphics State
+  const [cameraMode, setCameraMode] = useState<CameraMode>('overview');
+  const [fovDeg, setFovDeg] = useState<number>(50);
+  const [seatColorMode, setSeatColorMode] =
+    useState<SeatColorMode>('architectural');
+  const [heatmapMetric, setHeatmapMetric] =
+    useState<AcousticHeatmapMetric>('overallScore');
+  const [showRays, setShowRays] = useState<boolean>(false);
+  const [graphicsSettings, setGraphicsSettings] = useState<GraphicsSettings>(
+    () => ({
+      ...DEFAULT_GRAPHICS_SETTINGS,
+      reducedMotion: detectReducedMotion(),
+    }),
+  );
+  const [telemetry, setTelemetry] =
+    useState<RendererTelemetry>(DEFAULT_TELEMETRY);
+  const [viewportError, setViewportError] = useState<string | null>(null);
+  const [engineReadyTick, setEngineReadyTick] = useState(0);
+
+  // Acoustics & Heatmap State
+  const [activePresetId, setActivePresetId] = useState<string | null>(
+    initial.presetId,
+  );
+  const [acousticConfig, setAcousticConfig] = useState<AcousticRuntimeConfig>(
+    initial.acousticConfig,
+  );
+  const [debouncedSeatConfig, setDebouncedSeatConfig] =
+    useState<AcousticRuntimeConfig>(initial.acousticConfig);
+  const [debouncedHeatmapConfig, setDebouncedHeatmapConfig] =
+    useState<AcousticRuntimeConfig>(initial.acousticConfig);
+  const [seatAnalysis, setSeatAnalysis] =
+    useState<SeatAcousticAnalysis | null>(null);
+  const [compareAnalysisA, setCompareAnalysisA] =
+    useState<SeatAcousticAnalysis | null>(null);
+  const [compareAnalysisB, setCompareAnalysisB] =
+    useState<SeatAcousticAnalysis | null>(null);
+  const [isSimulatingSeat, setIsSimulatingSeat] = useState<boolean>(true);
+  const [simulationError, setSimulationError] = useState<string | null>(null);
+  const [heatmap, setHeatmap] = useState<VenueAcousticHeatmap | null>(null);
+
+  // Ticketing State
+  const [eventSnapshots, setEventSnapshots] = useState<
+    readonly LiveEventSeatMap[]
+  >([]);
+  const [activeEventId, setActiveEventId] = useState<string | null>(null);
+  const [liveFeedActive, setLiveFeedActive] = useState<boolean>(false);
+
+  // Audio State
+  const [activePublicTrackId, setActivePublicTrackId] = useState<string | null>(
+    PUBLIC_DOMAIN_SPATIAL_TRACKS[0]?.id ?? null,
+  );
+  const [playbackState, setPlaybackState] =
+    useState<AudioPlaybackState>(INITIAL_AUDIO_STATE);
+  const [audioSampleRate, setAudioSampleRate] = useState<number>(44100);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [isDecodingUpload, setIsDecodingUpload] = useState<boolean>(false);
+
+  // HUD Surface State
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false);
+  const [rightCollapsed, setRightCollapsed] = useState<boolean>(false);
+  const [queryOpen, setQueryOpen] = useState<boolean>(false);
+  const [graphicsOpen, setGraphicsOpen] = useState<boolean>(false);
+  const [linkCopied, setLinkCopied] = useState<boolean>(false);
+  const [outcomeBanner, setOutcomeBanner] = useState<QueryOutcomeBanner | null>(
+    null,
+  );
+
+  // Imperative Refs
+  const viewportContainerRef = useRef<HTMLDivElement | null>(null);
+  const spectrumCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const engineRef = useRef<VenueViewportEngine | null>(null);
+  const acousticClientRef = useRef<AcousticSimulationClient | null>(null);
+  const audioEngineRef = useRef<SpatialAudioEngine | null>(null);
+  const ticketingAdapterRef = useRef<MockLiveSeatMapAdapter | null>(null);
+  const outcomeTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const uploadSeqRef = useRef<number>(0);
+
+  // Latest-state refs for imperative callbacks
+  const venueRef = useRef(venue);
+  venueRef.current = venue;
+  const selectedSeatIdRef = useRef(selectedSeatId);
+  selectedSeatIdRef.current = selectedSeatId;
+  const initialGraphicsRef = useRef(graphicsSettings);
+
+  const seatIndex = useMemo(() => buildSeatIndex(venue), [venue]);
+  const selectedSeat: Seat | null = seatIndex.get(selectedSeatId) ?? null;
+  const hoveredSeat: Seat | null = hoveredSeatId
+    ? seatIndex.get(hoveredSeatId) ?? null
+    : null;
+  const compareSeatA: Seat | null = compareSeatAId
+    ? seatIndex.get(compareSeatAId) ?? null
+    : null;
+  const compareSeatB: Seat | null = compareSeatBId
+    ? seatIndex.get(compareSeatBId) ?? null
+    : null;
+
+  const activeEventMap = useMemo(() => {
+    const venueEvents = eventSnapshots.filter((ev) => ev.venueId === venue.id);
+    if (venueEvents.length === 0) return null;
+    return (
+      venueEvents.find((ev) => ev.eventId === activeEventId) ??
+      venueEvents[0] ??
+      null
+    );
+  }, [eventSnapshots, activeEventId, venue.id]);
+
+  // Only expose seatAnalysis when it belongs to the active venue & seat with no error
+  const validSeatAnalysis = useMemo(() => {
+    if (simulationError || !seatAnalysis) return null;
+    if (
+      seatAnalysis.venueId !== venue.id ||
+      seatAnalysis.seatId !== selectedSeatId
+    ) {
+      return null;
+    }
+    return seatAnalysis;
+  }, [seatAnalysis, simulationError, venue.id, selectedSeatId]);
+
+  // Debounce acoustic slider adjustments so Worker FIFO never backs up
+  const lastConfigVenueIdRef = useRef<string>(venue.id);
+  useEffect(() => {
+    if (lastConfigVenueIdRef.current !== venue.id) {
+      lastConfigVenueIdRef.current = venue.id;
+      setDebouncedSeatConfig(acousticConfig);
+      setDebouncedHeatmapConfig(acousticConfig);
+      return;
+    }
+    const seatTimer = window.setTimeout(() => {
+      setDebouncedSeatConfig(acousticConfig);
+    }, 110);
+    const heatTimer = window.setTimeout(() => {
+      setDebouncedHeatmapConfig(acousticConfig);
+    }, 240);
+    return () => {
+      window.clearTimeout(seatTimer);
+      window.clearTimeout(heatTimer);
+    };
+  }, [acousticConfig, venue.id]);
+
+  const showOutcome = useCallback(
+    (summary: string, kind: QueryOutcomeBanner['kind'] = 'success') => {
+      setOutcomeBanner({ kind, summary });
+      if (outcomeTimerRef.current !== null) {
+        window.clearTimeout(outcomeTimerRef.current);
+      }
+      outcomeTimerRef.current = window.setTimeout(() => {
+        setOutcomeBanner(null);
+        outcomeTimerRef.current = null;
+      }, 4200);
+    },
+    [],
+  );
+
+  // Cleanup timers on unmount
+  useEffect(() => {
+    return () => {
+      if (outcomeTimerRef.current !== null) {
+        window.clearTimeout(outcomeTimerRef.current);
+      }
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Keep OS prefers-reduced-motion synchronized
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = (event: MediaQueryListEvent) => {
+      setGraphicsSettings((prev) => ({
+        ...prev,
+        reducedMotion: event.matches,
+      }));
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  // Sync URL query parameters and document title cleanly
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    document.title = `${venue.name} — Stadium Viz`;
+    const url = new URL(window.location.href);
+    url.searchParams.set('venue', venue.id);
+    if (selectedSeatId) {
+      url.searchParams.set('seat', selectedSeatId);
+    } else {
+      url.searchParams.delete('seat');
+    }
+    if (activePresetId) {
+      url.searchParams.set('preset', activePresetId);
+    } else {
+      url.searchParams.delete('preset');
+    }
+    window.history.replaceState(null, '', url.toString());
+  }, [venue.id, venue.name, selectedSeatId, activePresetId]);
+
+  // Mount off-main-thread AcousticSimulationClient, SpatialAudioEngine, & Ticketing Adapter
+  useEffect(() => {
+    const client = new AcousticSimulationClient();
+    const audio = new SpatialAudioEngine();
+    const ticketing = new MockLiveSeatMapAdapter();
+
+    acousticClientRef.current = client;
+    audioEngineRef.current = audio;
+    ticketingAdapterRef.current = ticketing;
+
+    return () => {
+      client.dispose();
+      audio.dispose();
+      acousticClientRef.current = null;
+      audioEngineRef.current = null;
+      ticketingAdapterRef.current = null;
+    };
+  }, []);
+
+  // Mount imperative WebGPU/TSL VenueViewportEngine onto full-bleed canvas
+  useEffect(() => {
+    const container = viewportContainerRef.current;
+    if (!container) return;
+
+    let cancelled = false;
+    const mountedVenue = venueRef.current;
+    const engine = new VenueViewportEngine(initialGraphicsRef.current);
+    engineRef.current = engine;
+    setViewportError(null);
+
+    engine
+      .mount(container, mountedVenue, {
+        onSeatHover: (seatId) => {
+          if (!cancelled) setHoveredSeatId(seatId);
+        },
+        onSeatSelect: (seatId) => {
+          if (!cancelled) setSelectedSeatId(seatId);
+        },
+        onHeadYawOffsetChange: (deltaYawRad) => {
+          audioEngineRef.current?.setHeadYawOffsetRad(deltaYawRad);
+        },
+        onCameraModeChange: (mode) => {
+          if (!cancelled) setCameraMode(mode);
+        },
+        onTelemetryUpdate: (next) => {
+          if (!cancelled) setTelemetry(next);
+        },
+      })
+      .then(() => {
+        if (cancelled) return;
+        if (venueRef.current.id !== mountedVenue.id) {
+          engine.setVenue(venueRef.current);
+        }
+        engine.selectSeat(selectedSeatIdRef.current, false);
+        setEngineReadyTick((n) => n + 1);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setViewportError(
+          err instanceof Error
+            ? err.message
+            : '3D viewport failed to initialize.',
+        );
+      });
+
+    return () => {
+      cancelled = true;
+      engine.dispose();
+      if (engineRef.current === engine) {
+        engineRef.current = null;
+      }
+    };
+  }, []);
+
+  // Push graphics settings to 3D engine
+  useEffect(() => {
+    engineRef.current?.setGraphicsSettings(graphicsSettings);
+  }, [graphicsSettings, engineReadyTick]);
+
+  // Push seat color mode, FOV, compare seats, and ticketing map to 3D engine
+  useEffect(() => {
+    engineRef.current?.setSeatColorMode(seatColorMode);
+  }, [seatColorMode, engineReadyTick]);
+
+  useEffect(() => {
+    engineRef.current?.setFov(fovDeg);
+  }, [fovDeg, engineReadyTick]);
+
+  useEffect(() => {
+    engineRef.current?.setCompareSeats(compareSeatAId, compareSeatBId);
+  }, [compareSeatAId, compareSeatBId, engineReadyTick]);
+
+  useEffect(() => {
+    engineRef.current?.setTicketingMap(activeEventMap);
+  }, [activeEventMap, engineReadyTick]);
+
+  useEffect(() => {
+    engineRef.current?.setAcousticHeatmap(heatmap, heatmapMetric);
+  }, [heatmap, heatmapMetric, engineReadyTick]);
+
+  // Push physical acoustic geometry & stage beacons to 3D engine (no rebuild on seat clicks)
+  useEffect(() => {
+    const beacons = buildVenueStageBeacons(
+      venue,
+      acousticConfig,
+      activePublicTrackId,
+    );
+    engineRef.current?.setAcousticVisuals({
+      canopyHeightM: acousticConfig.canopyHeightM,
+      roofOpenRatio: acousticConfig.roofOpenRatio,
+      soundSourceMode: acousticConfig.soundSourceMode,
+      stageSources: beacons,
+    });
+  }, [venue, acousticConfig, activePublicTrackId, engineReadyTick]);
+
+  // Push 3D acoustic ray paths & visibility separately so seat clicks never churn stage beacons
+  useEffect(() => {
+    engineRef.current?.setAcousticVisuals({
+      showRays,
+      visualRays: validSeatAnalysis?.visualRays ?? [],
+    });
+  }, [showRays, validSeatAnalysis, engineReadyTick]);
+
+  // Fetch event snapshots whenever venue changes
+  useEffect(() => {
+    const adapter = ticketingAdapterRef.current;
+    if (!adapter) return;
+    let cancelled = false;
+
+    adapter
+      .fetchEventSnapshots(venue.id)
+      .then((snapshots) => {
+        if (cancelled) return;
+        setEventSnapshots(snapshots);
+        setActiveEventId(snapshots[0]?.eventId ?? null);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setEventSnapshots([]);
+        setActiveEventId(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [venue.id]);
+
+  // Optional live seat availability feed subscription (gated to active venue's loaded event)
+  useEffect(() => {
+    const adapter = ticketingAdapterRef.current;
+    if (
+      !liveFeedActive ||
+      !adapter ||
+      !activeEventMap ||
+      activeEventMap.venueId !== venue.id
+    ) {
+      return;
+    }
+
+    let unsubscribe: (() => void) | null = null;
+    try {
+      unsubscribe = adapter.subscribeSeatUpdates(
+        venue.id,
+        activeEventMap.eventId,
+        (patch) => {
+          setEventSnapshots((prev) =>
+            prev.map((ev) => {
+              if (ev.eventId !== patch.eventId || ev.venueId !== venue.id) {
+                return ev;
+              }
+              const nextStates = { ...ev.seatStates };
+              for (const change of patch.changes) {
+                const existing = nextStates[change.seatId];
+                if (existing) {
+                  nextStates[change.seatId] = {
+                    ...existing,
+                    status: change.status,
+                  };
+                }
+              }
+              return {
+                ...ev,
+                updatedAtIso: patch.updatedAtIso,
+                seatStates: nextStates,
+              };
+            }),
+          );
+        },
+        { intervalMs: 3600 },
+      );
+    } catch {
+      return;
+    }
+
+    return () => {
+      unsubscribe?.();
+    };
+  }, [liveFeedActive, venue.id, activeEventMap?.eventId, activeEventMap?.venueId]);
+
+  // Auto-run seat + multi-stem ray-traced binaural acoustic simulation
+  useEffect(() => {
+    const client = acousticClientRef.current;
+    if (!client || !selectedSeatId) return;
+
+    let cancelled = false;
+    setIsSimulatingSeat(true);
+    setSimulationError(null);
+
+    const publicTrack = activePublicTrackId
+      ? getSpatialTrackById(activePublicTrackId)
+      : undefined;
+
+    const resolvedStems = publicTrack
+      ? publicTrack.stems.map((stem) => ({
+          stemId: stem.id,
+          source: resolveStemSoundSource(
+            stem,
+            venue.stage,
+            publicTrack.stems.length,
+          ),
+        }))
+      : null;
+
+    const runSimulation = async () => {
+      // Main seat acoustic metrics always respect acousticConfig.soundSourceMode
+      // (matching Compare A/B & venue heatmap), while multi-stem tracks synthesize
+      // per-instrument positioned RIRs in parallel for real spatial playback.
+      const seatPromise = client.simulateSeat({
+        venueId: venue.id,
+        seatId: selectedSeatId,
+        config: debouncedSeatConfig,
+        sampleRate: audioSampleRate,
+        rayCount: 360,
+      });
+
+      if (resolvedStems && resolvedStems.length > 0) {
+        const [seatRir, stemRirs] = await Promise.all([
+          seatPromise,
+          client.simulateStems({
+            venueId: venue.id,
+            seatId: selectedSeatId,
+            config: debouncedSeatConfig,
+            sampleRate: audioSampleRate,
+            stems: resolvedStems,
+          }),
+        ]);
+        if (cancelled) return;
+        setSeatAnalysis(seatRir.analysis);
+        setIsSimulatingSeat(false);
+        audioEngineRef.current?.applyRir(seatRir);
+        audioEngineRef.current?.applyStemRirs(stemRirs);
+      } else {
+        const seatRir = await seatPromise;
+        if (cancelled) return;
+        setSeatAnalysis(seatRir.analysis);
+        setIsSimulatingSeat(false);
+        audioEngineRef.current?.applyRir(seatRir);
+      }
+    };
+
+    runSimulation().catch((err: unknown) => {
+      if (cancelled) return;
+      setIsSimulatingSeat(false);
+      setSimulationError(
+        err instanceof Error ? err.message : 'Acoustic simulation failed.',
+      );
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    venue,
+    selectedSeatId,
+    debouncedSeatConfig,
+    activePublicTrackId,
+    audioSampleRate,
+  ]);
+
+  // Keep pinned Seat A & Seat B analyses updated using identical rayCount & config
+  useEffect(() => {
+    const client = acousticClientRef.current;
+    if (!compareSeatAId || !client) {
+      setCompareAnalysisA(null);
+      return;
+    }
+    let cancelled = false;
+    client
+      .simulateSeat({
+        venueId: venue.id,
+        seatId: compareSeatAId,
+        config: debouncedSeatConfig,
+        rayCount: 360,
+      })
+      .then((res) => {
+        if (!cancelled) setCompareAnalysisA(res.analysis);
+      })
+      .catch(() => {
+        if (!cancelled) setCompareAnalysisA(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [compareSeatAId, venue.id, debouncedSeatConfig]);
+
+  useEffect(() => {
+    const client = acousticClientRef.current;
+    if (!compareSeatBId || !client) {
+      setCompareAnalysisB(null);
+      return;
+    }
+    let cancelled = false;
+    client
+      .simulateSeat({
+        venueId: venue.id,
+        seatId: compareSeatBId,
+        config: debouncedSeatConfig,
+        rayCount: 360,
+      })
+      .then((res) => {
+        if (!cancelled) setCompareAnalysisB(res.analysis);
+      })
+      .catch(() => {
+        if (!cancelled) setCompareAnalysisB(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [compareSeatBId, venue.id, debouncedSeatConfig]);
+
+  // Compute venue-wide acoustic heatmap whenever venue or acoustic configuration changes
+  useEffect(() => {
+    const client = acousticClientRef.current;
+    if (!client) return;
+    let cancelled = false;
+
+    client
+      .computeHeatmap({ venueId: venue.id, config: debouncedHeatmapConfig })
+      .then((nextMap) => {
+        if (!cancelled) setHeatmap(nextMap);
+      })
+      .catch(() => {
+        if (!cancelled) setHeatmap(null);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [venue.id, debouncedHeatmapConfig]);
+
+  // Live FFT spectrum & 3D audio energy rAF loop while playing
+  useEffect(() => {
+    if (!playbackState.isPlaying) {
+      engineRef.current?.setAudioEnergy(0);
+      const canvas = spectrumCanvasRef.current;
+      const ctx2d = canvas?.getContext('2d');
+      if (canvas && ctx2d) {
+        ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      return;
+    }
+
+    let rafId = 0;
+    let lastStateSyncMs = 0;
+    const bins = new Uint8Array(128);
+
+    const drawFrame = (nowMs: number) => {
+      const audio = audioEngineRef.current;
+      if (!audio) return;
+
+      const active = audio.readSpectrumBars(bins);
+      let energySum = 0;
+      const energyBins = 36;
+      for (let i = 0; i < energyBins; i++) {
+        energySum += bins[i] ?? 0;
+      }
+      const energy01 = active ? Math.min(1, energySum / (energyBins * 195)) : 0;
+      engineRef.current?.setAudioEnergy(energy01);
+
+      const canvas = spectrumCanvasRef.current;
+      const ctx2d = canvas?.getContext('2d');
+      if (canvas && ctx2d) {
+        const w = canvas.width;
+        const h = canvas.height;
+        ctx2d.clearRect(0, 0, w, h);
+        const barCount = 16;
+        const gap = 2;
+        const barW = (w - gap * (barCount - 1) - 4) / barCount;
+        for (let i = 0; i < barCount; i++) {
+          const binIdx = Math.min(bins.length - 1, Math.floor(i * 2.4) + 1);
+          const norm = (bins[binIdx] ?? 0) / 255;
+          const barH = Math.max(2, norm * (h - 4));
+          const x = 2 + i * (barW + gap);
+          const y = h - 2 - barH;
+          ctx2d.fillStyle = norm > 0.65 ? '#f0c276' : '#d9a554';
+          ctx2d.fillRect(x, y, barW, barH);
+        }
+      }
+
+      if (nowMs - lastStateSyncMs > 110) {
+        lastStateSyncMs = nowMs;
+        setPlaybackState(audio.getState());
+      }
+
+      rafId = window.requestAnimationFrame(drawFrame);
+    };
+
+    rafId = window.requestAnimationFrame(drawFrame);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      engineRef.current?.setAudioEnergy(0);
+    };
+  }, [playbackState.isPlaying]);
+
+  // ---------------------------------------------------------------------------
+  // Handlers
+  // ---------------------------------------------------------------------------
+
+  const handleSelectSeatAndFly = useCallback(
+    (seatId: string, flyToPov = true) => {
+      setSelectedSeatId(seatId);
+      engineRef.current?.selectSeat(seatId, flyToPov);
+      if (flyToPov) {
+        setCameraMode('seat-pov');
+      }
+    },
+    [],
+  );
+
+  const handleSwitchVenue = useCallback((venueId: string) => {
+    const nextVenue = getVenueById(venueId);
+    if (!nextVenue || nextVenue.id === venueRef.current.id) return;
+
+    const defaultPreset = nextVenue.acousticPresets[0];
+    const nextConfig = buildConfigFromPreset(nextVenue, defaultPreset);
+
+    setVenue(nextVenue);
+    setSelectedSeatId(nextVenue.defaultSeatId);
+    setHoveredSeatId(null);
+    setEventSnapshots([]);
+    setActiveEventId(null);
+    setCompareSeatAId(null);
+    setCompareSeatBId(null);
+    setCompareAnalysisA(null);
+    setCompareAnalysisB(null);
+    setSeatAnalysis(null);
+    setHeatmap(null);
+    setActivePresetId(defaultPreset?.id ?? null);
+    setAcousticConfig(nextConfig);
+    setDebouncedSeatConfig(nextConfig);
+    setDebouncedHeatmapConfig(nextConfig);
+    setCameraMode('overview');
+
+    engineRef.current?.setVenue(nextVenue);
+    engineRef.current?.selectSeat(nextVenue.defaultSeatId, false);
+  }, []);
+
+  const handleApplyPreset = useCallback(
+    (preset: AcousticPreset) => {
+      setActivePresetId(preset.id);
+      setAcousticConfig(buildConfigFromPreset(venue, preset));
+    },
+    [venue],
+  );
+
+  const handleUpdateAcousticConfig = useCallback(
+    (patch: Partial<AcousticRuntimeConfig>) => {
+      setActivePresetId(null);
+      setAcousticConfig((prev) => ({ ...prev, ...patch }));
+    },
+    [],
+  );
+
+  const handleSelectEvent = useCallback(
+    (eventId: string) => {
+      setActiveEventId(eventId);
+      const ev = eventSnapshots.find((item) => item.eventId === eventId);
+      if (!ev) return;
+      const matchingPreset = venue.acousticPresets.find(
+        (p) => p.id === ev.acousticPresetId,
+      );
+      if (matchingPreset) {
+        setActivePresetId(matchingPreset.id);
+        setAcousticConfig(buildConfigFromPreset(venue, matchingPreset));
+      }
+    },
+    [eventSnapshots, venue],
+  );
+
+  const handleCameraModeChange = useCallback((mode: CameraMode) => {
+    setCameraMode(mode);
+    engineRef.current?.setCameraMode(mode);
+  }, []);
+
+  const handleCopyLink = useCallback(() => {
+    const url = window.location.href;
+    const markCopied = () => {
+      setLinkCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setLinkCopied(false);
+        copyTimerRef.current = null;
+      }, 1800);
+    };
+
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(url)
+        .then(markCopied)
+        .catch(() => {
+          showOutcome(
+            'Clipboard unavailable — copy the URL from the address bar.',
+            'warning',
+          );
+        });
+    } else {
+      showOutcome(
+        'Clipboard unavailable — copy the URL from the address bar.',
+        'warning',
+      );
+    }
+  }, [showOutcome]);
+
+  // Audio Handlers
+  const syncAudioState = useCallback(() => {
+    const audio = audioEngineRef.current;
+    if (!audio) return;
+    setPlaybackState(audio.getState());
+    const sr = audio.getSampleRate();
+    setAudioSampleRate((prev) => (prev === sr ? prev : sr));
+  }, []);
+
+  const handleSelectPublicTrack = useCallback(
+    (trackId: string) => {
+      uploadSeqRef.current += 1;
+      setIsDecodingUpload(false);
+      setUploadError(null);
+      setActivePublicTrackId(trackId);
+      const audio = audioEngineRef.current;
+      if (!audio) return;
+      try {
+        audio.loadPublicDomainTrack(trackId);
+      } catch (err: unknown) {
+        setUploadError(
+          err instanceof Error ? err.message : 'Unable to load selected track.',
+        );
+      } finally {
+        syncAudioState();
+      }
+    },
+    [syncAudioState],
+  );
+
+  const handleUploadFile = useCallback(
+    async (file: File) => {
+      const audio = audioEngineRef.current;
+      if (!audio) return;
+      const mySeq = ++uploadSeqRef.current;
+      setUploadError(null);
+      setIsDecodingUpload(true);
+      try {
+        await audio.loadUploadedFile(file);
+        if (mySeq !== uploadSeqRef.current) return;
+        setActivePublicTrackId(null);
+        showOutcome(`Loaded "${file.name}" for in-seat playback.`);
+      } catch (err: unknown) {
+        if (mySeq !== uploadSeqRef.current) return;
+        setUploadError(
+          err instanceof Error
+            ? err.message
+            : 'Unsupported or unreadable audio file.',
+        );
+      } finally {
+        if (mySeq === uploadSeqRef.current) {
+          setIsDecodingUpload(false);
+          syncAudioState();
+        }
+      }
+    },
+    [showOutcome, syncAudioState],
+  );
+
+  const handleTogglePlay = useCallback(async () => {
+    const audio = audioEngineRef.current;
+    if (!audio) return;
+    setUploadError(null);
+
+    const current = audio.getState();
+    if (current.isPlaying) {
+      audio.pause();
+      syncAudioState();
+      return;
+    }
+
+    try {
+      if (!current.track && activePublicTrackId) {
+        audio.loadPublicDomainTrack(activePublicTrackId);
+      }
+      await audio.play();
+    } catch (err: unknown) {
+      setUploadError(
+        err instanceof Error ? err.message : 'Audio playback failed.',
+      );
+    } finally {
+      syncAudioState();
+    }
+  }, [activePublicTrackId, syncAudioState]);
+
+  const handleSeek = useCallback(
+    (timeSec: number) => {
+      const audio = audioEngineRef.current;
+      if (!audio) return;
+      try {
+        if (!audio.getState().track && activePublicTrackId) {
+          audio.loadPublicDomainTrack(activePublicTrackId);
+        }
+        audio.seek(timeSec);
+      } catch (err: unknown) {
+        setUploadError(
+          err instanceof Error ? err.message : 'Unable to seek audio track.',
+        );
+      } finally {
+        syncAudioState();
+      }
+    },
+    [activePublicTrackId, syncAudioState],
+  );
+
+  const handleToggleBypass = useCallback(() => {
+    const audio = audioEngineRef.current;
+    if (!audio) return;
+    const next = !audio.getState().bypassHall;
+    audio.setBypassHall(next);
+    syncAudioState();
+  }, [syncAudioState]);
+
+  const handleVolumeChange = useCallback(
+    (vol: number) => {
+      const audio = audioEngineRef.current;
+      if (!audio) return;
+      audio.setVolume(vol);
+      syncAudioState();
+    },
+    [syncAudioState],
+  );
+
+  // Compare & Panel Handlers (memoized so SeatMap2D & AcousticInspector skip playback re-renders)
+  const handleToggleLiveFeed = useCallback(() => {
+    setLiveFeedActive((prev) => !prev);
+  }, []);
+
+  const handleSelectSeatFromMap = useCallback(
+    (seatId: string) => {
+      handleSelectSeatAndFly(seatId, true);
+    },
+    [handleSelectSeatAndFly],
+  );
+
+  const handleToggleLeftCollapse = useCallback(() => {
+    setLeftCollapsed((prev) => !prev);
+  }, []);
+
+  const handleToggleRightCollapse = useCallback(() => {
+    setRightCollapsed((prev) => !prev);
+  }, []);
+
+  const handlePinSeatA = useCallback(() => {
+    if (!selectedSeatId) return;
+    setCompareSeatAId(selectedSeatId);
+    if (validSeatAnalysis) setCompareAnalysisA(validSeatAnalysis);
+  }, [selectedSeatId, validSeatAnalysis]);
+
+  const handlePinSeatB = useCallback(() => {
+    if (!selectedSeatId) return;
+    setCompareSeatBId(selectedSeatId);
+    if (validSeatAnalysis) setCompareAnalysisB(validSeatAnalysis);
+  }, [selectedSeatId, validSeatAnalysis]);
+
+  const handleClearCompare = useCallback(() => {
+    setCompareSeatAId(null);
+    setCompareSeatBId(null);
+    setCompareAnalysisA(null);
+    setCompareAnalysisB(null);
+  }, []);
+
+  const handleSelectCompareSeat = useCallback(
+    (slot: 'A' | 'B') => {
+      const targetId = slot === 'A' ? compareSeatAId : compareSeatBId;
+      if (targetId) {
+        handleSelectSeatAndFly(targetId, true);
+      }
+    },
+    [compareSeatAId, compareSeatBId, handleSelectSeatAndFly],
+  );
+
+  const handleSwapCompare = useCallback(() => {
+    if (!compareSeatAId || !compareSeatBId) return;
+    const targetId =
+      selectedSeatId === compareSeatAId ? compareSeatBId : compareSeatAId;
+    handleSelectSeatAndFly(targetId, true);
+  }, [compareSeatAId, compareSeatBId, selectedSeatId, handleSelectSeatAndFly]);
+
+  // Global Keyboard Shortcuts
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      // Ctrl+K / Cmd+K opens QueryBar from anywhere
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setGraphicsOpen(false);
+        setQueryOpen((prev) => !prev);
+        return;
+      }
+
+      if (event.key === 'Escape') {
+        if (queryOpen) {
+          event.preventDefault();
+          setQueryOpen(false);
+          return;
+        }
+        if (graphicsOpen) {
+          event.preventDefault();
+          setGraphicsOpen(false);
+          return;
+        }
+        if (cameraMode === 'seat-pov' && !isEditableElement(event.target)) {
+          event.preventDefault();
+          handleCameraModeChange('overview');
+        }
+        return;
+      }
+
+      if (isInteractiveControl(event.target)) return;
+
+      if (
+        event.key === '/' &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        event.preventDefault();
+        setGraphicsOpen(false);
+        setQueryOpen(true);
+        return;
+      }
+
+      if (
+        event.code === 'Space' &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !queryOpen &&
+        !graphicsOpen
+      ) {
+        event.preventDefault();
+        void handleTogglePlay();
+        return;
+      }
+
+      if (
+        event.key.toLowerCase() === 'b' &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !queryOpen &&
+        !graphicsOpen &&
+        compareSeatAId &&
+        compareSeatBId
+      ) {
+        event.preventDefault();
+        handleSwapCompare();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    queryOpen,
+    graphicsOpen,
+    cameraMode,
+    compareSeatAId,
+    compareSeatBId,
+    handleCameraModeChange,
+    handleTogglePlay,
+    handleSwapCompare,
+  ]);
+
+  // Natural-Language Query Context & Intent Execution
+  const queryContext = useMemo<QueryContext>(
+    () => ({
+      venue,
+      availableVenues,
+      eventMap: activeEventMap,
+      heatmap,
+      availableTracks: PUBLIC_DOMAIN_SPATIAL_TRACKS.map((t) => ({
+        id: t.id,
+        title: t.title,
+        composer: t.composer,
+      })),
+    }),
+    [venue, availableVenues, activeEventMap, heatmap],
+  );
+
+  const handleExecuteIntent = useCallback(
+    (intent: ParsedQueryIntent) => {
+      switch (intent.type) {
+        case 'select-seat':
+          handleSelectSeatAndFly(intent.seat.id, true);
+          showOutcome(intent.summary);
+          break;
+
+        case 'compare-seats':
+          setCompareSeatAId(intent.seatA.id);
+          setCompareSeatBId(intent.seatB.id);
+          setRightCollapsed(false);
+          handleSelectSeatAndFly(intent.seatA.id, true);
+          showOutcome(intent.summary);
+          break;
+
+        case 'recommend-seat':
+          setRightCollapsed(false);
+          handleSelectSeatAndFly(intent.seat.id, true);
+          showOutcome(intent.summary);
+          break;
+
+        case 'switch-venue':
+          if (!intent.alreadyActive) {
+            handleSwitchVenue(intent.venue.id);
+          }
+          showOutcome(intent.summary, intent.alreadyActive ? 'info' : 'success');
+          break;
+
+        case 'set-acoustic-preset':
+          handleApplyPreset(intent.preset);
+          showOutcome(intent.summary);
+          break;
+
+        case 'adjust-acoustics':
+          if (intent.supported) {
+            handleUpdateAcousticConfig(intent.patch);
+            showOutcome(
+              intent.notice ? `${intent.summary} ${intent.notice}` : intent.summary,
+              intent.clamped ? 'warning' : 'success',
+            );
+          } else {
+            showOutcome(intent.notice ?? intent.summary, 'warning');
+          }
+          break;
+
+        case 'toggle-overlay':
+          if (intent.target === 'sound-rays') {
+            setShowRays((prev) =>
+              intent.action === 'show'
+                ? true
+                : intent.action === 'hide' || intent.action === 'reset'
+                  ? false
+                  : !prev,
+            );
+          } else if (intent.target === 'heatmap') {
+            setSeatColorMode((prev) =>
+              intent.action === 'show'
+                ? 'acoustic-heatmap'
+                : intent.action === 'hide' || intent.action === 'reset'
+                  ? 'architectural'
+                  : prev === 'acoustic-heatmap'
+                    ? 'architectural'
+                    : 'acoustic-heatmap',
+            );
+          } else if (intent.target === 'overview-camera') {
+            handleCameraModeChange('overview');
+          }
+          showOutcome(intent.summary);
+          break;
+
+        case 'audio-control': {
+          const audio = audioEngineRef.current;
+          if (intent.command === 'play') {
+            if (audio && !audio.getState().isPlaying) {
+              void handleTogglePlay();
+            }
+          } else if (intent.command === 'pause') {
+            if (audio && audio.getState().isPlaying) {
+              audio.pause();
+              syncAudioState();
+            }
+          } else if (intent.command === 'set-dry') {
+            if (audio) {
+              audio.setBypassHall(true);
+              syncAudioState();
+            }
+          } else if (intent.command === 'set-wet') {
+            if (audio) {
+              audio.setBypassHall(false);
+              syncAudioState();
+            }
+          } else if (intent.command === 'select-track' && intent.track) {
+            handleSelectPublicTrack(intent.track.id);
+            if (audio) {
+              audio
+                .play()
+                .then(() => syncAudioState())
+                .catch(() => {});
+            }
+          }
+          showOutcome(intent.summary);
+          break;
+        }
+
+        case 'not-found':
+        case 'help':
+        case 'unknown':
+          showOutcome(intent.summary, 'warning');
+          break;
+      }
+    },
+    [
+      handleSelectSeatAndFly,
+      handleSwitchVenue,
+      handleApplyPreset,
+      handleUpdateAcousticConfig,
+      handleCameraModeChange,
+      handleTogglePlay,
+      handleSelectPublicTrack,
+      syncAudioState,
+      showOutcome,
+    ],
+  );
+
+  const selectedTicketingState = selectedSeatId
+    ? activeEventMap?.seatStates[selectedSeatId] ?? null
+    : null;
+
   return (
-    <main className="app-shell">
-      <h1>Stadium Viz</h1>
-      <p>Esplanade Concert Hall — 3D Sightlines &amp; Spatial Acoustics (scaffold)</p>
-    </main>
+    <div
+      className="app-root"
+      data-reduced-motion={graphicsSettings.reducedMotion ? 'true' : undefined}
+    >
+      {/* Full-Bleed Imperative 3D WebGPU/TSL Viewport */}
+      <div
+        ref={viewportContainerRef}
+        className="viewport-canvas"
+        aria-label={`${venue.name} interactive 3D viewport`}
+      />
+
+      {viewportError && (
+        <div className="viewport-error-banner" role="alert">
+          <AlertTriangle size={15} strokeWidth={1.75} />
+          <span>{viewportError}</span>
+        </div>
+      )}
+
+      {/* Floating Architectural HUD */}
+      <div className="hud-layer">
+        {/* Top Architectural Command Bar */}
+        <header className="top-bar hud-surface hud-interactive">
+          {/* Left: Venue & Event Feed */}
+          <div className="top-bar-group">
+            <div className="brand-mark">
+              <Building2 size={15} strokeWidth={1.85} />
+              <span className="brand-label">Stadium Viz</span>
+            </div>
+
+            <div className="hud-select-wrap">
+              <select
+                className="hud-select"
+                value={venue.id}
+                onChange={(e) => handleSwitchVenue(e.target.value)}
+                aria-label="Select venue"
+              >
+                {availableVenues.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                size={13}
+                strokeWidth={1.75}
+                className="hud-select-chevron"
+              />
+            </div>
+
+            {eventSnapshots.length > 0 && (
+              <div className="hud-select-wrap">
+                <select
+                  className="hud-select hud-select--compact"
+                  value={activeEventMap?.eventId ?? ''}
+                  onChange={(e) => handleSelectEvent(e.target.value)}
+                  aria-label="Select event feed"
+                >
+                  {eventSnapshots.map((ev) => (
+                    <option key={ev.eventId} value={ev.eventId}>
+                      {ev.title}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  size={13}
+                  strokeWidth={1.75}
+                  className="hud-select-chevron"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Center: Camera Mode, FOV, Seat Coloring & Metric */}
+          <div className="top-bar-group top-bar-group--center">
+            <div className="segmented" role="group" aria-label="Camera mode">
+              <button
+                type="button"
+                className={`seg-btn ${cameraMode === 'overview' ? 'is-active' : ''}`}
+                onClick={() => handleCameraModeChange('overview')}
+                aria-pressed={cameraMode === 'overview'}
+              >
+                <Compass size={12} strokeWidth={1.75} />
+                <span>Overview</span>
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${cameraMode === 'seat-pov' ? 'is-active' : ''}`}
+                onClick={() => handleCameraModeChange('seat-pov')}
+                aria-pressed={cameraMode === 'seat-pov'}
+              >
+                <Eye size={12} strokeWidth={1.75} />
+                <span>Seat POV</span>
+              </button>
+            </div>
+
+            <div className="segmented" role="group" aria-label="Field of view">
+              {FOV_OPTIONS.map((fov) => (
+                <button
+                  key={fov}
+                  type="button"
+                  className={`seg-btn seg-btn--tight ${
+                    fovDeg === fov ? 'is-active' : ''
+                  }`}
+                  onClick={() => setFovDeg(fov)}
+                  aria-pressed={fovDeg === fov}
+                >
+                  {fov}°
+                </button>
+              ))}
+            </div>
+
+            <div className="bar-divider" aria-hidden="true" />
+
+            <div className="segmented" role="group" aria-label="Seat coloring mode">
+              {(
+                [
+                  { id: 'architectural', label: 'Hall' },
+                  { id: 'availability', label: 'Tickets' },
+                  { id: 'acoustic-heatmap', label: 'Acoustics' },
+                ] as ReadonlyArray<{ id: SeatColorMode; label: string }>
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`seg-btn ${
+                    seatColorMode === item.id ? 'is-active' : ''
+                  }`}
+                  onClick={() => setSeatColorMode(item.id)}
+                  aria-pressed={seatColorMode === item.id}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+
+            {seatColorMode === 'acoustic-heatmap' && (
+              <div className="hud-select-wrap">
+                <select
+                  className="hud-select hud-select--metric"
+                  value={heatmapMetric}
+                  onChange={(e) =>
+                    setHeatmapMetric(e.target.value as AcousticHeatmapMetric)
+                  }
+                  aria-label="Acoustic heatmap metric"
+                >
+                  <option value="overallScore">Score</option>
+                  <option value="c80Db">C80</option>
+                  <option value="drrDb">DRR</option>
+                  <option value="rt60MidSec">RT60</option>
+                  <option value="warmth">Warmth</option>
+                </select>
+                <ChevronDown
+                  size={12}
+                  strokeWidth={1.75}
+                  className="hud-select-chevron"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Right: Command Bar Trigger, Sound Rays, Copy Link, Graphics */}
+          <div className="top-bar-group top-bar-group--right">
+            <button
+              type="button"
+              className="query-trigger-btn"
+              onClick={() => {
+                setGraphicsOpen(false);
+                setQueryOpen(true);
+              }}
+              aria-label="Open natural-language command bar"
+            >
+              <Search size={13} strokeWidth={1.75} />
+              <span className="btn-label-hide-md">Search</span>
+              <span className="kbd-cap">Ctrl K</span>
+            </button>
+
+            <button
+              type="button"
+              className={`hud-btn ${showRays ? 'is-active' : ''}`}
+              onClick={() => setShowRays((prev) => !prev)}
+              aria-pressed={showRays}
+              aria-label="Sound Rays"
+              title="Toggle 3D acoustic ray paths"
+            >
+              <Sparkles size={13} strokeWidth={1.75} />
+              <span className="btn-label-hide-md">Sound Rays</span>
+            </button>
+
+            <button
+              type="button"
+              className={`hud-btn ${linkCopied ? 'hud-btn--emerald is-active' : ''}`}
+              onClick={handleCopyLink}
+              aria-label="Copy shareable seat link"
+            >
+              {linkCopied ? (
+                <Check size={13} strokeWidth={2} />
+              ) : (
+                <Link2 size={13} strokeWidth={1.75} />
+              )}
+              <span className="btn-label-hide-md">
+                {linkCopied ? 'Copied' : 'Copy Link'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-graphics-trigger="true"
+              className={`hud-btn ${graphicsOpen ? 'is-active' : ''}`}
+              onClick={() => {
+                setQueryOpen(false);
+                setGraphicsOpen((prev) => !prev);
+              }}
+              aria-expanded={graphicsOpen}
+              aria-label="Graphics settings and performance telemetry"
+            >
+              <SlidersHorizontal size={13} strokeWidth={1.75} />
+              <span className="btn-label-hide-md">Graphics</span>
+            </button>
+
+            <GraphicsPopover
+              isOpen={graphicsOpen}
+              onClose={() => setGraphicsOpen(false)}
+              settings={graphicsSettings}
+              telemetry={telemetry}
+              onChangeSettings={(patch) =>
+                setGraphicsSettings((prev) => ({ ...prev, ...patch }))
+              }
+            />
+          </div>
+        </header>
+
+        {/* Middle Flex Workspace: Toast/Hover Pill + Left Seat Map + Right Inspector */}
+        <div className="hud-workspace">
+          {/* Query Outcome Toast OR 3D Hovered Seat Chip */}
+          {outcomeBanner ? (
+            <div
+              className={`outcome-banner hud-surface hud-interactive ${
+                outcomeBanner.kind === 'warning'
+                  ? 'outcome-banner--warning'
+                  : ''
+              }`}
+              role="status"
+            >
+              <span className="outcome-banner-text">
+                {outcomeBanner.summary}
+              </span>
+              <button
+                type="button"
+                className="hud-btn hud-btn--icon"
+                style={{ width: 22, height: 22 }}
+                onClick={() => setOutcomeBanner(null)}
+                aria-label="Dismiss notification"
+              >
+                <X size={12} strokeWidth={1.75} />
+              </button>
+            </div>
+          ) : (
+            hoveredSeat && (
+              <div className="hover-seat-pill hud-surface" aria-hidden="true">
+                <span className="hover-seat-id mono">{hoveredSeat.id}</span>
+                <span>{hoveredSeat.label}</span>
+                <span className="hover-seat-meta mono">
+                  {hoveredSeat.sightline.distanceToStageM.toFixed(1)} m
+                </span>
+              </div>
+            )
+          )}
+
+          {/* Left Collapsible Panel: Synchronized 2D Seat Map */}
+          <SeatMap2D
+            venue={venue}
+            selectedSeatId={selectedSeatId}
+            hoveredSeatId={hoveredSeatId}
+            compareSeatAId={compareSeatAId}
+            compareSeatBId={compareSeatBId}
+            seatColorMode={seatColorMode}
+            heatmapMetric={heatmapMetric}
+            ticketingMap={activeEventMap}
+            heatmap={heatmap}
+            liveFeedActive={liveFeedActive}
+            onToggleLiveFeed={handleToggleLiveFeed}
+            onSelectSeat={handleSelectSeatFromMap}
+            onHoverSeat={setHoveredSeatId}
+            collapsed={leftCollapsed}
+            onToggleCollapse={handleToggleLeftCollapse}
+          />
+
+          {/* Right Collapsible Panel: Deep ISO 3382-1 Acoustic Inspector */}
+          <AcousticInspector
+            seat={selectedSeat}
+            analysis={validSeatAnalysis}
+            isSimulating={isSimulatingSeat}
+            simulationError={simulationError}
+            ticketingState={selectedTicketingState}
+            currency={activeEventMap?.currency ?? 'SGD'}
+            compareSeatA={compareSeatA}
+            compareSeatB={compareSeatB}
+            compareAnalysisA={compareAnalysisA}
+            compareAnalysisB={compareAnalysisB}
+            onPinSeatA={handlePinSeatA}
+            onPinSeatB={handlePinSeatB}
+            onClearCompare={handleClearCompare}
+            onSelectCompareSeat={handleSelectCompareSeat}
+            onSwapCompare={handleSwapCompare}
+            collapsed={rightCollapsed}
+            onToggleCollapse={handleToggleRightCollapse}
+          />
+        </div>
+
+        {/* Bottom Architectural Dock: Multi-Stem Audio Deck + Venue Acoustics Drawer */}
+        <AudioDeck
+          venue={venue}
+          playbackState={playbackState}
+          activePublicTrackId={activePublicTrackId}
+          activePresetId={activePresetId}
+          acousticConfig={acousticConfig}
+          uploadError={uploadError}
+          isDecodingUpload={isDecodingUpload}
+          spectrumCanvasRef={spectrumCanvasRef}
+          onSelectPublicTrack={handleSelectPublicTrack}
+          onUploadFile={(file) => {
+            void handleUploadFile(file);
+          }}
+          onDismissUploadError={() => setUploadError(null)}
+          onTogglePlay={() => {
+            void handleTogglePlay();
+          }}
+          onSeek={handleSeek}
+          onToggleBypass={handleToggleBypass}
+          onVolumeChange={handleVolumeChange}
+          onApplyPreset={handleApplyPreset}
+          onUpdateAcousticConfig={handleUpdateAcousticConfig}
+        />
+
+        {/* Ctrl+K / Natural-Language Command Bar */}
+        <QueryBar
+          isOpen={queryOpen}
+          onClose={() => setQueryOpen(false)}
+          queryContext={queryContext}
+          onExecuteIntent={handleExecuteIntent}
+          onSelectSeatById={(seatId) => handleSelectSeatAndFly(seatId, true)}
+        />
+      </div>
+    </div>
   );
 }

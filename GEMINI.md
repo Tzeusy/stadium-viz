@@ -1,34 +1,41 @@
 # Stadium Viz — Project Context
 
 ## Project Purpose
-Interactive browser-based 3D visualizer and in-browser spatial acoustic simulator for known stadiums and concert halls worldwide. Users inspect seat-level stage sightlines, explore synchronized 2D/3D seat maps, query seats in natural language, and upload audio tracks to audition position-accurate acoustics.
+Interactive 100% client-side browser-based 3D architectural visualizer and real-time spatial acoustic simulator for stadiums, arenas, and concert halls worldwide, built for static GitHub Pages deployment. Users inspect seat-level stage sightlines, explore synchronized 2D/3D seat maps, query seats and hall controls in natural language, and audition multi-stem public-domain or uploaded music tracks with position-accurate room acoustics.
 
-**Venue #1:** Esplanade Concert Hall (Singapore) — modified shoebox-with-galleries (~1,825 seats across Stalls/Foyer Stalls, Circle 1–3, Choir Stalls), semi-circular Tasmanian Oak stage, Klais pipe organ, adjustable overhead acoustic canopy, and coupled reverberation chambers (RT60 ~1.6 s – 2.2 s).
+**Pre-Configured Singapore Venues:**
+1. **Esplanade Concert Hall (`esplanade-concert-hall`, 1,825 seats):** Modified shoebox-with-galleries (`Stalls`, `Foyer Stalls`, `Circle 1–3`, `Choir Stalls`), semi-circular Tasmanian Oak stage, Klais pipe organ, adjustable overhead acoustic canopy, coupled reverberation chambers (`RT60 ~1.6 s – 2.2 s`).
+2. **Singapore Indoor Stadium (`singapore-indoor-stadium`, 1,890 seats):** Diamond-roof multi-purpose arena (`Arena Floor`, `Lower Bowl`, `Upper Bowl`), cantilevered overhangs, concert LED stage wall, flown line-array PA rigs.
+3. **Singapore National Stadium (`singapore-national-stadium`, 2,100 seats):** 310 m free-span retractable dome roof (`Pitch Floor`, `Lower Tier`, `Mid Tier`, `Upper Tier`) with animated roof opening/closing that physically shifts acoustics from enclosed dome (`~2.4 s`) to open sky (`~1.1 s`).
+
+All core engines (`acoustics`, `audio`, `engine`, `query`, `ui`, `adapters`) are strictly venue-agnostic and accept any `VenueDefinition`.
 
 ## Architecture Overview
-- **Venue Schema & Data (`src/venues/`):** Pure TypeScript multi-venue parametric model generating deterministic seat coordinates, eye heights, sightline clearance, and architectural dimensions.
-- **Live Ticketing Boundary (`src/adapters/ticketing/`):** Pluggable `LiveSeatMapAdapter` contract isolating live seat availability/pricing feeds (mock live adapter in v1; documented seam for SISTIC / Ticketmaster).
-- **Acoustic Simulation (`src/acoustics/`):** Off-main-thread Web Worker running deterministic ray tracing + image-source early reflections against a venue acoustic proxy mesh (walls, overhangs, movable canopy, coupled chambers) to synthesize stereo/binaural Room Impulse Responses (RIR) and metrics (`RT60`, `C80`, `DRR`).
-- **Web Audio Engine (`src/audio/`):** Client-side track decoding (`.mp3`, `.wav`, `.flac`, `.ogg`), built-in dry musical preview, dual-`ConvolverNode` click-free crossfade on seat changes, dry/wet bypass, and binaural head-orientation updates.
-- **AAA 3D Engine (`src/engine/`):** Imperative Three.js `WebGPURenderer` + TSL post-processing (`GTAO`, velocity `MotionBlur`, `Bloom`, `AgX` tone mapping, WebGL2 auto-fallback), procedural PBR textures, GPU-instanced seating, fly-to-seat POV camera rig, and 3D acoustic ray visualization.
-- **Query & UI (`src/query/`, `src/ui/`):** Deterministic client-side natural-language seat/hall query parser (`Ctrl+K`) and dark architectural HUD with synchronized 2D seat map, Audio Deck, A/B compare, shareable seat URLs, and graphics quality controls.
+- **Venue Schema & Data (`src/venues/`):** Pure TypeScript multi-venue parametric models generating deterministic seat coordinates, eye heights, sightline clearance, 6-band physical surface materials, architectural profiles, and optional `externalModelUrl` `.glb` override hooks.
+- **Live Ticketing Boundary (`src/adapters/ticketing/`):** Pluggable `LiveSeatMapAdapter` contract isolating live seat availability/pricing feeds (`MockLiveSeatMapAdapter` across all registered venues + fail-closed `SisticAdapterStub`).
+- **Acoustic Simulation (`src/acoustics/`):** Off-main-thread Web Worker running 6-band octave (`125 Hz – 4 kHz`) deterministic ray tracing + 1st-order image-source specular reflections + NEE multi-bounce + coupled-chamber Eyring late tail against each venue's 3D proxy mesh to synthesize binaural stereo RIRs, ISO 3382-1 metrics (`RT60`, `EDT`, `C80`, `D50`, `DRR`, `ITDG`, `LF80`, Bass Ratio, frequency response, Schroeder EDC, slap-back risk, overall score), 3D ray paths, and venue-wide acoustic heatmaps.
+- **Web Audio Engine (`src/audio/`):** 4 public-domain multi-stem spatial tracks (`Pachelbel Canon in D`, `Beethoven Symphony No. 9`, `Bach Cello Suite No. 1`, `Satie Gymnopédie No. 1`) with per-stem normalized stage placement + client-side audio upload decoding (`.mp3`, `.wav`, `.flac`, `.ogg`, `.m4a`), dual-`ConvolverNode` click-free crossfading with sample-rate mismatch resampling, dry/wet bypass, and head-yaw binaural panning.
+- **AAA 3D Engine (`src/engine/`):** Imperative Three.js `WebGPURenderer` + TSL `RenderPipeline` (`GTAO + Denoise`, camera-velocity `MotionBlur`, `Bloom`, `AgX` tone mapping, automatic WebGL2 fallback, and shader-error direct-render degradation), procedural PBR materials, GPU-instanced Blender-sculpted `.glb` hero assets (`public/models/concert-seat.glb`, `grand-piano.glb`, `line-array.glb`), interior-clamped overview & fly-to-seat POV `CameraRig`, and 3D acoustic ray visualization.
+- **Query & UI (`src/query/`, `src/ui/`):** Deterministic offline natural-language seat/venue/acoustic parser (`Ctrl+K`) and flex-column floating dark architectural HUD with synchronized 2D seat map, ISO 3382-1 Acoustic Inspector, A/B compare, Multi-Stem Audio Deck + Venue Acoustics Drawer, shareable seat URLs, and Graphics quality/telemetry popover.
 
 ## Key Technologies
-- TypeScript 5, Vite 6, React 19
-- Three.js (`three/webgpu`, `three/tsl`, TSL display nodes)
+- TypeScript 5, Vite 6 (`base: './'`), React 19
+- Three.js `0.183.2` (`three/webgpu`, `three/tsl`, TSL display nodes) + Blender-sculpted `.glb` assets
 - Web Audio API + Web Workers
-- Vitest (unit & acoustic invariance tests)
+- Vitest (unit, acoustic invariance, parser, and 3D geometry tests)
 
 ## Key File / Directory Map
-- `src/venues/` — Venue schemas and Esplanade Concert Hall layout generator
-- `src/adapters/ticketing/` — `LiveSeatMapAdapter` interface and providers
-- `src/acoustics/` — Acoustic proxy mesh, ray tracer, RIR synthesizer, Web Worker
-- `src/audio/` — Web Audio playback, file upload decoding, dual-convolver crossfade
-- `src/engine/` — Three.js WebGPU/TSL renderer, procedural PBR materials, Esplanade 3D builder, camera rig
-- `src/query/` — Natural-language seat/hall query parser
-- `src/ui/` — React HUD, 2D seat map, Audio Deck, query bar
-- `tools/` — Agentic-CI manifest (`host-tools.json`), static graph/guards (`guards.mjs`), native test contract CLI (`test-cli.mjs`), and committed-tree hermetic gate (`gate.mjs`)
-- `tests/` — Vitest unit test suites
+- `src/venues/` — Venue schemas, registry, and Singapore venue models (Esplanade, Indoor Stadium, National Stadium)
+- `src/adapters/ticketing/` — `LiveSeatMapAdapter` interface, multi-venue mock live feed, and SISTIC stub
+- `src/acoustics/` — 3D acoustic proxy mesh, 6-band ray tracer, binaural RIR synthesizer, Web Worker, client
+- `src/audio/` — Public-domain multi-stem synth tracks, Web Audio playback, file upload decoding, dual-convolver crossfade
+- `src/engine/` — Three.js WebGPU/TSL renderer, procedural PBR library, venue-agnostic 3D scene builder, camera rig, ray overlay
+- `src/query/` — Deterministic natural-language seat/venue/acoustics query parser
+- `src/ui/` — React HUD (`App`, `SeatMap2D`, `AcousticInspector`, `AudioDeck`, `QueryBar`, `GraphicsPopover`, `styles.css`)
+- `public/models/` — Blender-sculpted `.glb` hero assets (`concert-seat.glb`, `grand-piano.glb`, `line-array.glb`)
+- `tools/` — Agentic-CI manifest (`host-tools.json`), AST static graph/guards (`guards.mjs`), native test contract CLI (`test-cli.mjs`), and committed-tree hermetic gate (`gate.mjs`)
+- `tests/` — Vitest unit, acoustic, query, engine, and agentic-CI test suites
+- `.github/workflows/deploy-pages.yml` — Static GitHub Pages build & deployment workflow
 
 ## Agentic-CI Operating Contract
 - **Production-sensitivity verdict:** Non-production local browser repository (`main` only, no deployment/customer data). Direct local commits on `main` are verified with `npm run gate:cold` (or `npm run gate`).

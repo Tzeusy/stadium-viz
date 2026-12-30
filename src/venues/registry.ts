@@ -1,4 +1,6 @@
 import { createEsplanadeConcertHall } from './esplanadeConcertHall';
+import { createSingaporeIndoorStadium } from './singaporeIndoorStadium';
+import { createSingaporeNationalStadium } from './singaporeNationalStadium';
 import type { Seat, VenueDefinition, VenueSummary } from './types';
 
 type VenueFactory = () => VenueDefinition;
@@ -17,6 +19,28 @@ const VENUE_FACTORIES: ReadonlyArray<{
       architectureStyle: 'Modified Shoebox-with-Galleries',
     },
     create: createEsplanadeConcertHall,
+  },
+  {
+    summary: {
+      id: 'singapore-indoor-stadium',
+      name: 'Singapore Indoor Stadium',
+      city: 'Singapore',
+      country: 'Singapore',
+      totalSeats: 1890,
+      architectureStyle: 'Diamond-Roof Multi-Purpose Arena',
+    },
+    create: createSingaporeIndoorStadium,
+  },
+  {
+    summary: {
+      id: 'singapore-national-stadium',
+      name: 'Singapore National Stadium',
+      city: 'Singapore',
+      country: 'Singapore',
+      totalSeats: 2100,
+      architectureStyle: '310 m Free-Span Retractable Dome Stadium',
+    },
+    create: createSingaporeNationalStadium,
   },
 ];
 

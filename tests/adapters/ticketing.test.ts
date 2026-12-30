@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createEsplanadeConcertHall } from '../../src/venues/esplanadeConcertHall';
+import { getVenueById, listVenues } from '../../src/venues/registry';
 import {
   MockLiveSeatMapAdapter,
   SisticAdapterStub,
@@ -212,5 +213,48 @@ describe('LiveSeatMapAdapter implementations', () => {
     expect((caughtError as Error).message).not.toContain(
       'super-secret-token-xyz',
     );
+  });
+
+  it('MockLiveSeatMapAdapter covers all registered Singapore venues with accessible seats and valid presets', async () => {
+    const adapter = new MockLiveSeatMapAdapter();
+    expect(adapter.label).toContain('Singapore');
+
+    for (const summary of listVenues()) {
+      const venue = getVenueById(summary.id)!;
+      const validPresets = new Set(venue.acousticPresets.map((p) => p.id));
+      const events = await adapter.fetchEventSnapshots(venue.id, {
+        seed: 77,
+        nowIso: '2026-12-30T10:00:00.000Z',
+      });
+      expect(events.length).toBeGreaterThanOrEqual(2);
+      const evt = events[0]!;
+      expect(validPresets.has(evt.acousticPresetId)).toBe(true);
+      expect(Object.keys(evt.seatStates).length).toBe(venue.seats.length);
+
+      const wheelchairSeats = Object.entries(evt.seatStates).filter(
+        ([, s]) => s.status === 'wheelchair',
+      );
+      expect(wheelchairSeats.length).toBeGreaterThanOrEqual(2);
+
+      // Subscription patches must never mutate designated wheelchair seats
+      const manual = createManualScheduler();
+      const clock = createSteppedClock();
+      const wheelchairIds = new Set(wheelchairSeats.map(([id]) => id));
+      const patches: SeatAvailabilityPatch[] = [];
+      const unsub = adapter.subscribeSeatUpdates(
+        venue.id,
+        evt.eventId,
+        (p) => patches.push(p),
+        { seed: 77, intervalMs: 3000, scheduler: manual.scheduler, clock },
+      );
+      for (let i = 0; i < 6; i++) manual.tick();
+      unsub();
+      expect(patches.length).toBe(6);
+      for (const patch of patches) {
+        for (const ch of patch.changes) {
+          expect(wheelchairIds.has(ch.seatId)).toBe(false);
+        }
+      }
+    }
   });
 });

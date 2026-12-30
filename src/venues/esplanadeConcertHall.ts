@@ -8,8 +8,10 @@ import type {
   SightlineQuality,
   StageSpec,
   Vec3,
+  VenueArchitectureProfile,
   VenueDefinition,
   VenueDimensions,
+  VenueSurfaceMaterials,
   VenueTierId,
   VenueTierMeta,
 } from './types';
@@ -173,6 +175,56 @@ const BALCONIES: readonly BalconySpec[] = deepFreeze([
   },
 ]);
 
+const ARCHITECTURE_PROFILE: VenueArchitectureProfile = deepFreeze({
+  wallTreatment: 'timber-louvres',
+  stageShape: 'semi-circular',
+  rearStageFeature: 'pipe-organ',
+  palette: {
+    shellHex: '#181412',
+    woodPrimaryHex: '#b47a43',
+    woodAccentHex: '#7d4d25',
+    seatFabricHex: '#6c1f28',
+    metalRailHex: '#c8a464',
+    stageFloorHex: '#c89254',
+  },
+});
+
+/** Physical 6-band octave absorption [125, 250, 500, 1k, 2k, 4k Hz] for Esplanade materials. */
+const SURFACE_MATERIALS: VenueSurfaceMaterials = deepFreeze({
+  stage: {
+    absorption: [0.14, 0.11, 0.09, 0.07, 0.06, 0.07],
+    scattering: 0.15,
+  },
+  walls: {
+    absorption: [0.13, 0.1, 0.08, 0.07, 0.08, 0.09],
+    scattering: 0.42,
+  },
+  ceiling: {
+    absorption: [0.06, 0.05, 0.05, 0.06, 0.07, 0.08],
+    scattering: 0.25,
+  },
+  floor: {
+    absorption: [0.42, 0.54, 0.66, 0.72, 0.74, 0.7],
+    scattering: 0.65,
+  },
+  balcony: {
+    absorption: [0.11, 0.09, 0.08, 0.08, 0.09, 0.1],
+    scattering: 0.35,
+  },
+  canopy: {
+    absorption: [0.08, 0.06, 0.05, 0.05, 0.06, 0.08],
+    scattering: 0.12,
+  },
+  reverbChamber: {
+    absorption: [0.04, 0.04, 0.05, 0.05, 0.06, 0.07],
+    scattering: 0.55,
+  },
+  banner: {
+    absorption: [0.22, 0.48, 0.76, 0.85, 0.86, 0.84],
+    scattering: 0.7,
+  },
+});
+
 const ACOUSTIC_PRESETS: readonly AcousticPreset[] = deepFreeze([
   {
     id: 'symphonic',
@@ -182,6 +234,7 @@ const ACOUSTIC_PRESETS: readonly AcousticPreset[] = deepFreeze([
     canopyHeightM: 14.5,
     chamberDoorOpenness: 0.85,
     bannerAbsorption: 0.1,
+    roofOpenRatio: 0,
     soundSourceMode: 'orchestra',
     targetRt60Sec: 2.05,
   },
@@ -193,6 +246,7 @@ const ACOUSTIC_PRESETS: readonly AcousticPreset[] = deepFreeze([
     canopyHeightM: 11.5,
     chamberDoorOpenness: 0.25,
     bannerAbsorption: 0.35,
+    roofOpenRatio: 0,
     soundSourceMode: 'solo',
     targetRt60Sec: 1.65,
   },
@@ -204,6 +258,7 @@ const ACOUSTIC_PRESETS: readonly AcousticPreset[] = deepFreeze([
     canopyHeightM: 16.0,
     chamberDoorOpenness: 0.0,
     bannerAbsorption: 0.78,
+    roofOpenRatio: 0,
     soundSourceMode: 'pa-line-array',
     targetRt60Sec: 1.25,
   },
@@ -869,8 +924,11 @@ export function createEsplanadeConcertHall(): VenueDefinition {
     name: 'Esplanade Concert Hall',
     city: 'Singapore',
     country: 'Singapore',
+    enclosureType: 'enclosed-hall',
     architectureStyle: 'Modified Shoebox-with-Galleries',
     acousticsDesigner: 'Artec Consultants (Russell Johnson)',
+    architecture: ARCHITECTURE_PROFILE,
+    surfaceMaterials: SURFACE_MATERIALS,
     capacity: {
       standard: standardCount,
       choir: choirCount,
