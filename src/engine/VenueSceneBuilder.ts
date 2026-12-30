@@ -1107,21 +1107,21 @@ export class VenueSceneBuilder {
 
   private buildLightingRig(venue: VenueDefinition, parent: THREE.Group): void {
     const { widthM, minZM, maxZM, ceilingHeightM } = venue.dimensions;
-    const isTimberHall = venue.architecture.wallTreatment === 'timber-louvres';
+    const isWarmHall = venue.enclosureType === 'enclosed-hall';
     const isStadium = venue.architecture.wallTreatment === 'concrete-bowl';
 
     const hemi = new THREE.HemisphereLight(
-      isTimberHall ? '#ffefd6' : '#dceaff',
-      isTimberHall ? '#3c281b' : '#1b2436',
-      isTimberHall ? 0.92 : 0.95,
+      isWarmHall ? '#ffefd6' : '#dceaff',
+      isWarmHall ? '#3c281b' : '#1b2436',
+      isWarmHall ? 0.92 : 0.95,
     );
     this.skyLight = hemi;
     parent.add(hemi);
 
     // Key architectural directional stage light with soft venue-fitted shadows
     const keyLight = new THREE.DirectionalLight(
-      isTimberHall ? '#ffe2b8' : '#f4f8ff',
-      isTimberHall ? 2.25 : 2.45,
+      isWarmHall ? '#ffe2b8' : '#f4f8ff',
+      isWarmHall ? 2.25 : 2.45,
     );
     keyLight.position.set(
       widthM * 0.16,
@@ -1150,8 +1150,8 @@ export class VenueSceneBuilder {
     // Stage accent uplight & warm grazing house lights (kept to 4 point lights for 60fps)
     const decayDist = Math.max(widthM, maxZM - minZM) * 1.25;
     const stageWarm = new THREE.PointLight(
-      isTimberHall ? '#ffd498' : '#d6e9ff',
-      isStadium ? 290 : isTimberHall ? 115 : 180,
+      isWarmHall ? '#ffd498' : '#d6e9ff',
+      isStadium ? 290 : isWarmHall ? (widthM > 40 ? 185 : 115) : 180,
       decayDist,
       1.55,
     );
@@ -1162,8 +1162,14 @@ export class VenueSceneBuilder {
     );
     parent.add(stageWarm);
 
-    const wallWashColor = isTimberHall ? '#ffc278' : '#8ec4ff';
-    const washIntensity = isStadium ? 250 : isTimberHall ? 95 : 155;
+    const wallWashColor = isWarmHall ? '#ffc278' : '#8ec4ff';
+    const washIntensity = isStadium
+      ? 250
+      : isWarmHall
+        ? widthM > 40
+          ? 165
+          : 95
+        : 155;
     const washZ = venue.stage.frontEdgeZ + (maxZM - venue.stage.frontEdgeZ) * 0.38;
 
     const leftWash = new THREE.PointLight(
@@ -1194,8 +1200,8 @@ export class VenueSceneBuilder {
 
     // Rear house warm architectural fill so balconies & back seating read cleanly
     const rearFill = new THREE.PointLight(
-      isTimberHall ? '#ffd49e' : '#b8d5fa',
-      isStadium ? 230 : isTimberHall ? 95 : 150,
+      isWarmHall ? '#ffd49e' : '#b8d5fa',
+      isStadium ? 230 : isWarmHall ? (widthM > 40 ? 155 : 95) : 150,
       decayDist,
       1.6,
     );
@@ -1303,6 +1309,10 @@ export class VenueSceneBuilder {
     const { wallTreatment } = venue.architecture;
     if (wallTreatment === 'timber-louvres') {
       this.buildTimberLouvreArchitecture(venue, parent, mats);
+    } else if (wallTreatment === 'neoclassical-plaster') {
+      this.buildNeoclassicalTheatreArchitecture(venue, parent, mats);
+    } else if (wallTreatment === 'art-deco-fluted') {
+      this.buildArtDecoTheatreArchitecture(venue, parent, mats);
     } else if (wallTreatment === 'acoustic-baffles') {
       this.buildAcousticBaffleArenaArchitecture(venue, parent, mats);
     } else {
@@ -1390,6 +1400,237 @@ export class VenueSceneBuilder {
       const beam = new THREE.Mesh(beamGeo, mats.woodAccent);
       beam.position.set(0, ceilingHeightM - 0.3, z);
       parent.add(beam);
+    }
+  }
+
+  private buildNeoclassicalTheatreArchitecture(
+    venue: VenueDefinition,
+    parent: THREE.Group,
+    mats: VenueMaterialSet,
+  ): void {
+    const { widthM, minZM, maxZM, ceilingHeightM } = venue.dimensions;
+    const halfW = widthM / 2;
+    const depthM = maxZM - minZM;
+    const midZ = (minZM + maxZM) / 2;
+
+    // Classical lime-plaster upper wall panels + rich timber wainscoting dado
+    const dadoH = Math.min(3.4, ceilingHeightM * 0.22);
+    const upperH = Math.max(2, ceilingHeightM - dadoH - 0.8);
+    const upperPanelGeo = new THREE.BoxGeometry(0.18, upperH, depthM - 0.8);
+    const dadoGeo = new THREE.BoxGeometry(0.26, dadoH, depthM - 0.8);
+    const corniceGeo = new THREE.BoxGeometry(0.42, 0.48, depthM - 0.6);
+    const chairRailGeo = new THREE.BoxGeometry(0.32, 0.14, depthM - 0.6);
+    const coveGeo = new THREE.BoxGeometry(0.12, 0.12, depthM - 1.6);
+
+    for (const sign of [-1, 1] as const) {
+      const upper = new THREE.Mesh(upperPanelGeo, mats.wallFeature);
+      upper.position.set(sign * (halfW - 0.14), dadoH + upperH / 2, midZ);
+      upper.receiveShadow = true;
+      parent.add(upper);
+
+      const dado = new THREE.Mesh(dadoGeo, mats.woodAccent);
+      dado.position.set(sign * (halfW - 0.18), dadoH / 2, midZ);
+      dado.receiveShadow = true;
+      parent.add(dado);
+
+      const chairRail = new THREE.Mesh(chairRailGeo, mats.metalRail);
+      chairRail.position.set(sign * (halfW - 0.2), dadoH + 0.06, midZ);
+      parent.add(chairRail);
+
+      const cornice = new THREE.Mesh(corniceGeo, mats.woodPrimary);
+      cornice.position.set(sign * (halfW - 0.26), ceilingHeightM - 0.45, midZ);
+      parent.add(cornice);
+
+      const upperCove = new THREE.Mesh(coveGeo, mats.warmEmissive);
+      upperCove.position.set(sign * (halfW - 0.52), ceilingHeightM - 0.78, midZ);
+      parent.add(upperCove);
+    }
+
+    // Classical fluted pilasters with bases & gilded capitals lining both side walls
+    const baySpacing = 3.8;
+    const pilasterCount = Math.max(6, Math.floor((depthM - 3) / baySpacing));
+    const shaftH = Math.max(3, ceilingHeightM - dadoH - 1.2);
+    const shaftGeo = new THREE.BoxGeometry(0.34, shaftH, 0.56);
+    const capGeo = new THREE.BoxGeometry(0.46, 0.36, 0.72);
+    const sconceGeo = new THREE.CylinderGeometry(0.12, 0.08, 0.34, 8);
+
+    const shaftInst = new THREE.InstancedMesh(
+      shaftGeo,
+      mats.woodPrimary,
+      pilasterCount * 2,
+    );
+    const capInst = new THREE.InstancedMesh(
+      capGeo,
+      mats.metalRail,
+      pilasterCount * 2,
+    );
+    const sconceInst = new THREE.InstancedMesh(
+      sconceGeo,
+      mats.warmEmissive,
+      pilasterCount * 2,
+    );
+    const dummy = new THREE.Object3D();
+    let idx = 0;
+
+    for (const sign of [-1, 1] as const) {
+      for (let i = 0; i < pilasterCount; i += 1) {
+        const z = minZM + 1.8 + ((i + 0.5) / pilasterCount) * (depthM - 3.6);
+        dummy.position.set(sign * (halfW - 0.28), dadoH + shaftH / 2, z);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        shaftInst.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(sign * (halfW - 0.34), dadoH + shaftH + 0.16, z);
+        dummy.updateMatrix();
+        capInst.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(
+          sign * (halfW - 0.54),
+          dadoH + Math.min(2.6, shaftH * 0.34),
+          z,
+        );
+        dummy.updateMatrix();
+        sconceInst.setMatrixAt(idx, dummy.matrix);
+        idx += 1;
+      }
+    }
+    shaftInst.instanceMatrix.needsUpdate = true;
+    capInst.instanceMatrix.needsUpdate = true;
+    sconceInst.instanceMatrix.needsUpdate = true;
+    parent.add(shaftInst, capInst, sconceInst);
+
+    // Coffered classical ceiling grid (transverse + longitudinal ribs)
+    const transCount = Math.max(5, Math.floor(depthM / 4.8));
+    const transGeo = new THREE.BoxGeometry(widthM - 0.9, 0.44, 0.42);
+    for (let i = 0; i < transCount; i += 1) {
+      const z = minZM + ((i + 0.5) / transCount) * depthM;
+      const beam = new THREE.Mesh(transGeo, mats.woodPrimary);
+      beam.position.set(0, ceilingHeightM - 0.26, z);
+      parent.add(beam);
+    }
+
+    const longGeo = new THREE.BoxGeometry(0.38, 0.36, depthM - 1.2);
+    for (const frac of [-0.28, 0, 0.28]) {
+      const rib = new THREE.Mesh(longGeo, mats.woodAccent);
+      rib.position.set(widthM * frac, ceilingHeightM - 0.24, midZ);
+      parent.add(rib);
+    }
+  }
+
+  private buildArtDecoTheatreArchitecture(
+    venue: VenueDefinition,
+    parent: THREE.Group,
+    mats: VenueMaterialSet,
+  ): void {
+    const { widthM, minZM, maxZM, ceilingHeightM } = venue.dimensions;
+    const halfW = widthM / 2;
+    const depthM = maxZM - minZM;
+    const midZ = (minZM + maxZM) / 2;
+
+    // 1930s Art Deco champagne plaster upper walls + dark burled walnut dado
+    const dadoH = Math.min(3.2, ceilingHeightM * 0.2);
+    const upperH = Math.max(2, ceilingHeightM - dadoH - 0.8);
+    const upperGeo = new THREE.BoxGeometry(0.18, upperH, depthM - 0.8);
+    const dadoGeo = new THREE.BoxGeometry(0.28, dadoH, depthM - 0.8);
+    const coveGeo = new THREE.BoxGeometry(0.12, 0.14, depthM - 1.8);
+
+    for (const sign of [-1, 1] as const) {
+      const upper = new THREE.Mesh(upperGeo, mats.wallFeature);
+      upper.position.set(sign * (halfW - 0.14), dadoH + upperH / 2, midZ);
+      upper.receiveShadow = true;
+      parent.add(upper);
+
+      const dado = new THREE.Mesh(dadoGeo, mats.woodAccent);
+      dado.position.set(sign * (halfW - 0.19), dadoH / 2, midZ);
+      dado.receiveShadow = true;
+      parent.add(dado);
+
+      // Stepped Art Deco horizontal speed-line brass bands & indirect coves
+      for (const yFrac of [0.22, 0.86, 0.93]) {
+        const band = new THREE.Mesh(
+          new THREE.BoxGeometry(0.22, 0.11, depthM - 1.0),
+          mats.metalRail,
+        );
+        band.position.set(sign * (halfW - 0.24), ceilingHeightM * yFrac, midZ);
+        parent.add(band);
+      }
+
+      const cove = new THREE.Mesh(coveGeo, mats.warmEmissive);
+      cove.position.set(sign * (halfW - 0.46), ceilingHeightM - 0.9, midZ);
+      parent.add(cove);
+    }
+
+    // Stepped fluted Art Deco wall piers with vertical gilded lighting fins
+    const bayCount = Math.max(6, Math.floor((depthM - 3) / 4.2));
+    const pierH = Math.max(3, ceilingHeightM - dadoH - 1.1);
+    const pierGeo = new THREE.BoxGeometry(0.42, pierH, 0.72);
+    const fluteGeo = new THREE.BoxGeometry(0.52, pierH * 0.92, 0.2);
+    const decoLampGeo = new THREE.BoxGeometry(0.12, Math.min(3.2, pierH * 0.36), 0.16);
+
+    const pierInst = new THREE.InstancedMesh(
+      pierGeo,
+      mats.woodPrimary,
+      bayCount * 2,
+    );
+    const fluteInst = new THREE.InstancedMesh(
+      fluteGeo,
+      mats.metalRail,
+      bayCount * 2,
+    );
+    const lampInst = new THREE.InstancedMesh(
+      decoLampGeo,
+      mats.warmEmissive,
+      bayCount * 2,
+    );
+    const dummy = new THREE.Object3D();
+    let idx = 0;
+
+    for (const sign of [-1, 1] as const) {
+      for (let i = 0; i < bayCount; i += 1) {
+        const z = minZM + 1.8 + ((i + 0.5) / bayCount) * (depthM - 3.6);
+        dummy.position.set(sign * (halfW - 0.3), dadoH + pierH / 2, z);
+        dummy.updateMatrix();
+        pierInst.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(sign * (halfW - 0.36), dadoH + pierH / 2, z);
+        dummy.updateMatrix();
+        fluteInst.setMatrixAt(idx, dummy.matrix);
+
+        dummy.position.set(
+          sign * (halfW - 0.6),
+          dadoH + pierH * 0.52,
+          z,
+        );
+        dummy.updateMatrix();
+        lampInst.setMatrixAt(idx, dummy.matrix);
+        idx += 1;
+      }
+    }
+    pierInst.instanceMatrix.needsUpdate = true;
+    fluteInst.instanceMatrix.needsUpdate = true;
+    lampInst.instanceMatrix.needsUpdate = true;
+    parent.add(pierInst, fluteInst, lampInst);
+
+    // Iconic Art Deco stepped ceiling dome medallion & radiating gilded sunburst ribs
+    const domeZ = (venue.stage.frontEdgeZ + maxZM) * 0.45;
+    const maxRadius = Math.min(widthM * 0.34, depthM * 0.24);
+    for (let ring = 0; ring < 3; ring += 1) {
+      const r = maxRadius * (1 - ring * 0.26);
+      const torus = new THREE.Mesh(
+        new THREE.TorusGeometry(r, 0.16, 10, 32),
+        ring === 1 ? mats.warmEmissive : mats.metalRail,
+      );
+      torus.rotation.x = Math.PI / 2;
+      torus.position.set(0, ceilingHeightM - 0.28 - ring * 0.12, domeZ);
+      parent.add(torus);
+    }
+
+    const rayGeo = new THREE.BoxGeometry(maxRadius * 1.9, 0.16, 0.18);
+    for (let i = 0; i < 6; i += 1) {
+      const ray = new THREE.Mesh(rayGeo, mats.metalRail);
+      ray.position.set(0, ceilingHeightM - 0.22, domeZ);
+      ray.rotation.y = (i * Math.PI) / 6;
+      parent.add(ray);
     }
   }
 
@@ -1746,6 +1987,118 @@ export class VenueSceneBuilder {
         puck.rotation.y = ang - Math.PI / 2;
         stageGroup.add(puck);
       }
+    } else if (stageShape === 'proscenium') {
+      // Classic lyric/Broadway proscenium stage deck + architectural arch frame
+      const deck = new THREE.Mesh(
+        new THREE.BoxGeometry(widthM, heightM, depthM),
+        mats.stageDeck,
+      );
+      deck.position.set(0, heightM / 2, frontEdgeZ - depthM / 2);
+      deck.receiveShadow = true;
+      deck.castShadow = true;
+      stageGroup.add(deck);
+
+      // Forestage apron lip & recessed brass edge trim + warm footlights
+      const apronTrim = new THREE.Mesh(
+        new THREE.BoxGeometry(widthM + 0.16, 0.16, 0.18),
+        mats.stageTrim,
+      );
+      apronTrim.position.set(0, heightM - 0.06, frontEdgeZ + 0.05);
+      stageGroup.add(apronTrim);
+
+      const footCount = Math.max(7, Math.min(15, Math.floor(widthM / 1.8)));
+      const footGeo = new THREE.BoxGeometry(0.38, 0.07, 0.12);
+      for (let i = 0; i < footCount; i += 1) {
+        const u = (i + 0.5) / footCount - 0.5;
+        const puck = new THREE.Mesh(footGeo, mats.warmEmissive);
+        puck.position.set(u * (widthM * 0.88), heightM + 0.035, frontEdgeZ - 0.14);
+        stageGroup.add(puck);
+      }
+
+      // Architectural Proscenium Arch Frame framing the stagehouse opening
+      const proscGroup = new THREE.Group();
+      proscGroup.name = 'ProsceniumArchAssembly';
+      const venueHalfW = venue.dimensions.widthM / 2;
+      const ceilingH = venue.dimensions.ceilingHeightM;
+      const proscZ = frontEdgeZ - Math.min(1.5, depthM * 0.14);
+      const openHalfW = Math.min(venueHalfW - 0.6, widthM / 2 + 0.45);
+      const openTopY = Math.min(
+        ceilingH - 1.2,
+        heightM + Math.min(11.5, Math.max(6.8, widthM * 0.56)),
+      );
+      const pierW = Math.max(0.5, venueHalfW - openHalfW);
+      const headerH = Math.max(0.9, ceilingH - openTopY);
+      const archDepth = 0.85;
+
+      // Left & right proscenium splay piers + gilded inner pilasters
+      for (const sign of [-1, 1] as const) {
+        const pier = new THREE.Mesh(
+          new THREE.BoxGeometry(pierW, ceilingH, archDepth),
+          mats.woodPrimary,
+        );
+        pier.position.set(
+          sign * (openHalfW + pierW / 2),
+          ceilingH / 2,
+          proscZ,
+        );
+        pier.castShadow = true;
+        pier.receiveShadow = true;
+        proscGroup.add(pier);
+
+        const innerTrim = new THREE.Mesh(
+          new THREE.BoxGeometry(0.28, openTopY, archDepth + 0.24),
+          mats.metalRail,
+        );
+        innerTrim.position.set(sign * (openHalfW + 0.1), openTopY / 2, proscZ + 0.06);
+        proscGroup.add(innerTrim);
+
+        // Gathered velvet side curtain legs inside the opening
+        const legW = Math.min(1.4, openHalfW * 0.12);
+        const leg = new THREE.Mesh(
+          new THREE.BoxGeometry(legW, Math.max(2, openTopY - heightM), 0.22),
+          mats.prosceniumCurtain,
+        );
+        leg.position.set(
+          sign * (openHalfW - legW * 0.45),
+          heightM + (openTopY - heightM) / 2,
+          proscZ - 0.22,
+        );
+        proscGroup.add(leg);
+      }
+
+      // Upper proscenium architrave header & gilded cornice frieze
+      const header = new THREE.Mesh(
+        new THREE.BoxGeometry(openHalfW * 2 + 0.3, headerH, archDepth),
+        mats.woodPrimary,
+      );
+      header.position.set(0, openTopY + headerH / 2, proscZ);
+      header.castShadow = true;
+      proscGroup.add(header);
+
+      const lintelTrim = new THREE.Mesh(
+        new THREE.BoxGeometry(openHalfW * 2 + 0.7, 0.32, archDepth + 0.28),
+        mats.metalRail,
+      );
+      lintelTrim.position.set(0, openTopY + 0.14, proscZ + 0.08);
+      proscGroup.add(lintelTrim);
+
+      // Draped grand velvet valance pelmet under the lintel
+      const valanceH = Math.min(1.35, (openTopY - heightM) * 0.15);
+      const valance = new THREE.Mesh(
+        new THREE.BoxGeometry(openHalfW * 2 - 0.2, valanceH, 0.26),
+        mats.prosceniumCurtain,
+      );
+      valance.position.set(0, openTopY - valanceH / 2, proscZ - 0.2);
+      proscGroup.add(valance);
+
+      const archGlow = new THREE.Mesh(
+        new THREE.BoxGeometry(openHalfW * 1.92, 0.08, 0.1),
+        mats.warmEmissive,
+      );
+      archGlow.position.set(0, openTopY + 0.36, proscZ + archDepth / 2 + 0.08);
+      proscGroup.add(archGlow);
+
+      stageGroup.add(proscGroup);
     } else {
       // Crisp beveled architectural rectangular / end-stage / arena concert deck
       const deck = new THREE.Mesh(
@@ -1884,7 +2237,7 @@ export class VenueSceneBuilder {
       ? Math.min(ceilingHeightM - 1.5, venue.canopy.defaultHeightM + 1.5)
       : Math.min(ceilingHeightM - 2, venue.stage.heightM + 22);
     const beamH = Math.max(6, beamTopY - venue.stage.heightM);
-    const isTimberHall = venue.architecture.wallTreatment === 'timber-louvres';
+    const isWarmHall = venue.enclosureType === 'enclosed-hall';
 
     const beamGeo = createVolumetricBeamGeometry(
       0.32,
@@ -1893,9 +2246,9 @@ export class VenueSceneBuilder {
     );
     const beamMat = new THREE.MeshBasicMaterial({
       vertexColors: true,
-      color: new THREE.Color(isTimberHall ? '#ffe2b0' : '#c8e4ff'),
+      color: new THREE.Color(isWarmHall ? '#ffe2b0' : '#c8e4ff'),
       transparent: true,
-      opacity: isTimberHall ? 0.052 : 0.044,
+      opacity: isWarmHall ? 0.052 : 0.044,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -2009,6 +2362,45 @@ export class VenueSceneBuilder {
       organGroup.add(uplightBar);
 
       parent.add(organGroup);
+    } else if (feature === 'proscenium-curtain') {
+      // Rich pleated theatrical cyclorama / velvet stagehouse backdrop + overhead lighting battens
+      const curtainGroup = new THREE.Group();
+      curtainGroup.name = 'ProsceniumCurtainBackdrop';
+      const curtainW = Math.min(venue.stage.widthM * 0.96, widthM - 1.2);
+      const curtainH = Math.min(
+        ceilingHeightM - stageH - 1.6,
+        Math.max(7.2, venue.stage.widthM * 0.56),
+      );
+      const curtainZ = venue.stage.frontEdgeZ - venue.stage.depthM + 0.65;
+
+      const backdrop = new THREE.Mesh(
+        new THREE.BoxGeometry(curtainW, curtainH, 0.34),
+        mats.prosceniumCurtain,
+      );
+      backdrop.position.set(0, stageH + curtainH / 2, curtainZ);
+      backdrop.receiveShadow = true;
+      curtainGroup.add(backdrop);
+
+      const cycGlow = new THREE.Mesh(
+        new THREE.BoxGeometry(curtainW * 0.92, 0.1, 0.12),
+        mats.warmEmissive,
+      );
+      cycGlow.position.set(0, stageH + 0.08, curtainZ + 0.28);
+      curtainGroup.add(cycGlow);
+
+      const battenCount = 3;
+      const battenGeo = new THREE.CylinderGeometry(0.06, 0.06, curtainW * 0.92, 8);
+      battenGeo.rotateZ(Math.PI / 2);
+      for (let i = 0; i < battenCount; i += 1) {
+        const bz =
+          venue.stage.frontEdgeZ -
+          venue.stage.depthM * (0.3 + i * 0.26);
+        const batten = new THREE.Mesh(battenGeo, mats.darkSteel);
+        batten.position.set(0, stageH + curtainH - 0.5, bz);
+        curtainGroup.add(batten);
+      }
+
+      parent.add(curtainGroup);
     } else if (feature === 'led-wall') {
       // Monumental concert LED video screen framed in rigging steel upstage
       const ledW = Math.min(venue.stage.widthM * 0.92, widthM * 0.56);
@@ -2236,79 +2628,86 @@ export class VenueSceneBuilder {
     rearRail.position.set(0, railY, b.frontZ - 0.06);
     group.add(rearRail);
 
-    // 2. Side gallery balconies (left & right wings)
-    const sideW = Math.max(0.6, outerX - b.sideInnerX);
-    const sideLen = Math.max(0.8, b.sideEndZ - b.sideStartZ);
-    const sideMidZ = (b.sideStartZ + b.sideEndZ) / 2;
-    const sideSlabH = Math.max(0.32, b.sideFrontY - b.sideSoffitY);
-    const sideFasciaH = sideSlabH + 0.74;
+    // 2. Side gallery balconies (left & right wings — omitted for rear-only balconies)
+    const hasSideGalleries =
+      b.hasSideGalleries !== false &&
+      b.sideEndZ > b.sideStartZ &&
+      outerX > b.sideInnerX + 0.05;
 
-    for (const sign of [-1, 1] as const) {
-      const sideCenterX = sign * (b.sideInnerX + sideW / 2);
-      const innerEdgeX = sign * b.sideInnerX;
+    if (hasSideGalleries) {
+      const sideW = Math.max(0.6, outerX - b.sideInnerX);
+      const sideLen = Math.max(0.8, b.sideEndZ - b.sideStartZ);
+      const sideMidZ = (b.sideStartZ + b.sideEndZ) / 2;
+      const sideSlabH = Math.max(0.32, b.sideFrontY - b.sideSoffitY);
+      const sideFasciaH = sideSlabH + 0.74;
 
-      const sideSlab = new THREE.Mesh(
-        new THREE.BoxGeometry(sideW, sideSlabH, sideLen),
-        mats.balconySoffit,
-      );
-      sideSlab.position.set(
-        sideCenterX,
-        b.sideSoffitY + sideSlabH / 2,
-        sideMidZ,
-      );
-      sideSlab.castShadow = true;
-      sideSlab.receiveShadow = true;
-      group.add(sideSlab);
+      for (const sign of [-1, 1] as const) {
+        const sideCenterX = sign * (b.sideInnerX + sideW / 2);
+        const innerEdgeX = sign * b.sideInnerX;
 
-      // Stepped rear riser along outer half of side gallery
-      const stepDelta = Math.max(0, b.sideRearY - b.sideFrontY);
-      if (stepDelta > 0.05) {
-        const sideStep = new THREE.Mesh(
-          new THREE.BoxGeometry(sideW * 0.52, stepDelta, sideLen),
-          mats.floor,
+        const sideSlab = new THREE.Mesh(
+          new THREE.BoxGeometry(sideW, sideSlabH, sideLen),
+          mats.balconySoffit,
         );
-        sideStep.position.set(
-          sign * (b.sideInnerX + sideW * 0.74),
-          b.sideFrontY + stepDelta / 2,
+        sideSlab.position.set(
+          sideCenterX,
+          b.sideSoffitY + sideSlabH / 2,
           sideMidZ,
         );
-        sideStep.receiveShadow = true;
-        group.add(sideStep);
+        sideSlab.castShadow = true;
+        sideSlab.receiveShadow = true;
+        group.add(sideSlab);
+
+        // Stepped rear riser along outer half of side gallery
+        const stepDelta = Math.max(0, b.sideRearY - b.sideFrontY);
+        if (stepDelta > 0.05) {
+          const sideStep = new THREE.Mesh(
+            new THREE.BoxGeometry(sideW * 0.52, stepDelta, sideLen),
+            mats.floor,
+          );
+          sideStep.position.set(
+            sign * (b.sideInnerX + sideW * 0.74),
+            b.sideFrontY + stepDelta / 2,
+            sideMidZ,
+          );
+          sideStep.receiveShadow = true;
+          group.add(sideStep);
+        }
+
+        // Sculpted inner gallery fascia
+        const sideFascia = new THREE.Mesh(
+          new THREE.BoxGeometry(0.28, sideFasciaH, sideLen),
+          mats.woodPrimary,
+        );
+        sideFascia.position.set(
+          innerEdgeX,
+          b.sideSoffitY + sideFasciaH / 2,
+          sideMidZ,
+        );
+        sideFascia.castShadow = true;
+        group.add(sideFascia);
+
+        // Warm underside gallery glow strip
+        const sideLed = new THREE.Mesh(
+          new THREE.BoxGeometry(0.08, 0.065, sideLen - 0.5),
+          mats.aisleLed,
+        );
+        sideLed.position.set(
+          innerEdgeX - sign * 0.15,
+          b.sideSoffitY + 0.12,
+          sideMidZ,
+        );
+        group.add(sideLed);
+
+        // Brushed metal side gallery handrail
+        const sideRail = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.03, 0.03, sideLen, 10),
+          mats.metalRail,
+        );
+        sideRail.rotation.x = Math.PI / 2;
+        sideRail.position.set(innerEdgeX, b.sideFrontY + 0.92, sideMidZ);
+        group.add(sideRail);
       }
-
-      // Sculpted inner gallery fascia
-      const sideFascia = new THREE.Mesh(
-        new THREE.BoxGeometry(0.28, sideFasciaH, sideLen),
-        mats.woodPrimary,
-      );
-      sideFascia.position.set(
-        innerEdgeX,
-        b.sideSoffitY + sideFasciaH / 2,
-        sideMidZ,
-      );
-      sideFascia.castShadow = true;
-      group.add(sideFascia);
-
-      // Warm underside gallery glow strip
-      const sideLed = new THREE.Mesh(
-        new THREE.BoxGeometry(0.08, 0.065, sideLen - 0.5),
-        mats.aisleLed,
-      );
-      sideLed.position.set(
-        innerEdgeX - sign * 0.15,
-        b.sideSoffitY + 0.12,
-        sideMidZ,
-      );
-      group.add(sideLed);
-
-      // Brushed metal side gallery handrail
-      const sideRail = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.03, 0.03, sideLen, 10),
-        mats.metalRail,
-      );
-      sideRail.rotation.x = Math.PI / 2;
-      sideRail.position.set(innerEdgeX, b.sideFrontY + 0.92, sideMidZ);
-      group.add(sideRail);
     }
 
     // Subtle aisle runner step light along rear balcony edge
@@ -3164,11 +3563,10 @@ export class VenueSceneBuilder {
       return out.copy(upholsteryColor).multiplyScalar(0.88);
     }
 
-    const isTimberHall =
-      this.venue.architecture.wallTreatment === 'timber-louvres';
+    const isWarmHall = this.venue.enclosureType === 'enclosed-hall';
     this.baseWoodColor
       .set(this.venue.architecture.palette.woodAccentHex)
-      .lerp(new THREE.Color('#7a4e2c'), isTimberHall ? 0.35 : 0.1);
+      .lerp(new THREE.Color('#7a4e2c'), isWarmHall ? 0.35 : 0.1);
     const rowHash = ((seat.instanceIndex * 2654435761) >>> 24) / 255;
     return out.copy(this.baseWoodColor).multiplyScalar(1.06 + rowHash * 0.14);
   }

@@ -1549,5 +1549,56 @@ describe('Natural-language seat & hall query parser (Esplanade + venue-agnostic)
       const indoorTierCode = synthVenue.tiers[0]!.shortCode;
       expect(parseNaturalLanguageQuery(indoorTierCode, synthCtx).type).not.toBe('select-seat');
     });
+
+    it('switches unambiguously across all 9 Singapore theatres/venues and disambiguates Esplanade & Victoria twin venues', () => {
+      const realVenues = listVenues();
+      const ctx: QueryContext = {
+        venue: esplanade,
+        availableVenues: realVenues,
+      };
+
+      const unambiguousCases: Array<[string, string]> = [
+        ['switch to Victoria Concert Hall', 'victoria-concert-hall'],
+        ['switch to Victoria Theatre', 'victoria-theatre'],
+        ['switch to Esplanade Theatre', 'esplanade-theatre'],
+        ['switch to Esplanade Concert Hall', 'esplanade-concert-hall'],
+        ['switch to The Star Theatre', 'the-star-theatre'],
+        ['open Star Theater', 'the-star-theatre'],
+        ['go to Sands Theatre', 'sands-theatre-mbs'],
+        ['switch to Marina Bay Sands', 'sands-theatre-mbs'],
+        ['switch to Capitol Theatre', 'capitol-theatre'],
+      ];
+
+      for (const [query, expectedVenueId] of unambiguousCases) {
+        const res = parseNaturalLanguageQuery(query, ctx);
+        expect(res.type, `Query "${query}" should switch venue`).toBe('switch-venue');
+        if (res.type === 'switch-venue') {
+          expect(res.venue.id).toBe(expectedVenueId);
+        }
+      }
+
+      // Twin venues refuse silent tie-breaking (explicit, bare, and prefix/typo) and suggest exact matches
+      for (const query of ['switch to Victoria', 'Victoria', 'switch to Vict']) {
+        const res = parseNaturalLanguageQuery(query, ctx);
+        expect(res.type, `Ambiguous "${query}" should return not-found`).toBe('not-found');
+        if (res.type === 'not-found') {
+          expect(res.suggestions).toContain('switch to Victoria Concert Hall');
+          expect(res.suggestions).toContain('switch to Victoria Theatre');
+        }
+      }
+
+      for (const query of ['switch to Esplanade', 'Esplanade', 'switch to Esplanad']) {
+        const res = parseNaturalLanguageQuery(query, ctx);
+        expect(res.type, `Ambiguous "${query}" should return not-found`).toBe('not-found');
+        if (res.type === 'not-found') {
+          expect(res.suggestions).toContain('switch to Esplanade Concert Hall');
+          expect(res.suggestions).toContain('switch to Esplanade Theatre');
+        }
+      }
+
+      // Bare generic nouns ("theatre", "theater") do not hijack venue or preset switching
+      expect(parseNaturalLanguageQuery('theatre', ctx).type).toBe('unknown');
+      expect(parseNaturalLanguageQuery('theater', ctx).type).toBe('unknown');
+    });
   });
 });

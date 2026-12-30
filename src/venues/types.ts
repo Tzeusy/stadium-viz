@@ -52,9 +52,24 @@ export interface VenueSurfaceMaterials {
 }
 
 export interface VenueArchitectureProfile {
-  readonly wallTreatment: 'timber-louvres' | 'concrete-bowl' | 'acoustic-baffles';
-  readonly stageShape: 'semi-circular' | 'rectangular' | 'end-stage' | 'in-the-round';
-  readonly rearStageFeature: 'pipe-organ' | 'led-wall' | 'open-bowl' | 'none';
+  readonly wallTreatment:
+    | 'timber-louvres'
+    | 'concrete-bowl'
+    | 'acoustic-baffles'
+    | 'neoclassical-plaster'
+    | 'art-deco-fluted';
+  readonly stageShape:
+    | 'semi-circular'
+    | 'rectangular'
+    | 'end-stage'
+    | 'in-the-round'
+    | 'proscenium';
+  readonly rearStageFeature:
+    | 'pipe-organ'
+    | 'led-wall'
+    | 'proscenium-curtain'
+    | 'open-bowl'
+    | 'none';
   /** Optional relative/public URL to a custom Blender/Meshy .glb shell override. */
   readonly externalModelUrl?: string;
   readonly palette: {
@@ -127,6 +142,8 @@ export interface BalconySpec {
   readonly soffitFrontY: number;
   /** Underside soffit height at rearZ. */
   readonly soffitRearY: number;
+  /** When false, renders a rear-only balcony without left/right side gallery wings. Defaults to true. */
+  readonly hasSideGalleries?: boolean;
   readonly sideInnerX: number;
   readonly sideOuterX: number;
   readonly sideStartZ: number;
@@ -193,6 +210,7 @@ export interface VenueDefinition {
   readonly enclosureType: VenueEnclosureType;
   readonly architectureStyle: string;
   readonly acousticsDesigner: string;
+  readonly officialUrl?: string;
   readonly architecture: VenueArchitectureProfile;
   readonly surfaceMaterials: VenueSurfaceMaterials;
   readonly capacity: VenueCapacity;
@@ -213,4 +231,6 @@ export interface VenueSummary {
   readonly country: string;
   readonly totalSeats: number;
   readonly architectureStyle: string;
+  readonly acousticsDesigner?: string;
+  readonly officialUrl?: string;
 }

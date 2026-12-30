@@ -271,6 +271,8 @@ const GENERIC_PRESET_SINGLE_WORDS = new Set([
   'arena',
   'hall',
   'roof',
+  'theatre',
+  'theater',
 ]);
 
 const GENERIC_TRACK_TOKENS = new Set([
@@ -2661,49 +2663,62 @@ function buildRecommendationSummary(
   }
 }
 
+function canonicalizeVenueToken(token: string): string {
+  return token === 'theater' ? 'theatre' : token;
+}
+
 function matchAvailableVenue(
   targetExpr: string,
   availableVenues: readonly VenueSummary[],
   options: { readonly bareFallback?: boolean } = {},
-): { readonly venue: VenueSummary | null; readonly ambiguous: boolean } {
-  const normTarget = normalizeText(targetExpr);
-  const queryTokens = tokenize(targetExpr).filter(
-    (t) => !VENUE_FILLER_WORDS.has(t),
-  );
+): {
+  readonly venue: VenueSummary | null;
+  readonly ambiguous: boolean;
+  readonly candidates: readonly VenueSummary[];
+} {
+  const normTarget = normalizeText(targetExpr).replace(/\btheater\b/g, 'theatre');
+  const queryTokens = tokenize(targetExpr)
+    .map(canonicalizeVenueToken)
+    .filter((t) => !VENUE_FILLER_WORDS.has(t));
   if (!normTarget || queryTokens.length === 0 || availableVenues.length === 0) {
-    return { venue: null, ambiguous: false };
+    return { venue: null, ambiguous: false, candidates: [] };
   }
 
-  // On bare fallback, never switch venues on a lone generic architectural noun ("stadium", "concert", "hall", "arena")
+  // On bare fallback, never switch venues on a lone generic architectural noun ("stadium", "concert", "hall", "arena", "theatre")
   if (
     options.bareFallback &&
     queryTokens.length === 1 &&
     GENERIC_VENUE_NOUNS.has(queryTokens[0]!)
   ) {
-    return { venue: null, ambiguous: false };
+    return { venue: null, ambiguous: false, candidates: [] };
   }
 
   // Compute token document frequencies across venues so distinguishing tokens weigh higher
   const tokenDocFreq = new Map<string, number>();
   const venueTokenSets = availableVenues.map((v) => {
-    const tokens = new Set([...tokenize(v.name), ...tokenize(v.id)]);
+    const tokens = new Set(
+      [...tokenize(v.name), ...tokenize(v.id)].map(canonicalizeVenueToken),
+    );
     for (const t of tokens) {
       tokenDocFreq.set(t, (tokenDocFreq.get(t) ?? 0) + 1);
     }
     return tokens;
   });
 
-  let bestVenue: VenueSummary | null = null;
-  let bestScore = 0;
-  let tied = false;
+  const scoredCandidates: Array<{
+    readonly venue: VenueSummary;
+    readonly score: number;
+    readonly weightedCoverage: number;
+    readonly matchedAllQueryTokens: boolean;
+  }> = [];
 
   for (let idx = 0; idx < availableVenues.length; idx++) {
     const venue = availableVenues[idx]!;
-    const normName = normalizeText(venue.name);
-    const normId = normalizeText(venue.id);
+    const normName = normalizeText(venue.name).replace(/\btheater\b/g, 'theatre');
+    const normId = normalizeText(venue.id).replace(/\btheater\b/g, 'theatre');
 
     if (normTarget === normName || normTarget === normId) {
-      return { venue, ambiguous: false };
+      return { venue, ambiguous: false, candidates: [venue] };
     }
 
     const vTokens = [...venueTokenSets[idx]!];
@@ -2737,18 +2752,57 @@ function matchAvailableVenue(
       normName.includes(normTarget) || normTarget.includes(normName) ? 15 : 0;
 
     const score = weightedCoverage * 70 + specificity * 20 + substringBonus;
-    if (score > bestScore + 1e-6) {
-      bestScore = score;
-      bestVenue = venue;
-      tied = false;
-    } else if (Math.abs(score - bestScore) <= 1e-6 && score > 0) {
-      tied = true;
+    if (score >= 60) {
+      scoredCandidates.push({
+        venue,
+        score,
+        weightedCoverage,
+        matchedAllQueryTokens: matchedCount === queryTokens.length,
+      });
     }
   }
 
-  if (bestScore < 60) return { venue: null, ambiguous: false };
-  if (tied) return { venue: null, ambiguous: true };
-  return { venue: bestVenue, ambiguous: false };
+  if (scoredCandidates.length === 0) {
+    return { venue: null, ambiguous: false, candidates: [] };
+  }
+
+  // If 2+ venues match 100% of every query token with identical token-match
+  // quality (e.g., "Victoria" / "Vict" matching both Victoria Concert Hall &
+  // Victoria Theatre, or "Esplanade" / "Esplanad" matching both Esplanade venues),
+  // refuse silently favoring whichever twin has fewer words.
+  const fullCoverageCandidates = scoredCandidates.filter(
+    (c) => c.matchedAllQueryTokens,
+  );
+  if (fullCoverageCandidates.length >= 2) {
+    const maxCov = Math.max(
+      ...fullCoverageCandidates.map((c) => c.weightedCoverage),
+    );
+    const tiedBestCoverage = fullCoverageCandidates.filter(
+      (c) => Math.abs(c.weightedCoverage - maxCov) <= 1e-6,
+    );
+    if (tiedBestCoverage.length >= 2) {
+      return {
+        venue: null,
+        ambiguous: true,
+        candidates: tiedBestCoverage.map((c) => c.venue),
+      };
+    }
+  }
+
+  scoredCandidates.sort((a, b) => b.score - a.score);
+  const top = scoredCandidates[0]!;
+  const tiedTop = scoredCandidates.filter(
+    (c) => Math.abs(c.score - top.score) <= 1e-6,
+  );
+  if (tiedTop.length >= 2) {
+    return {
+      venue: null,
+      ambiguous: true,
+      candidates: tiedTop.map((c) => c.venue),
+    };
+  }
+
+  return { venue: top.venue, ambiguous: false, candidates: [top.venue] };
 }
 
 function parseExplicitSwitchVenue(
@@ -2763,10 +2817,11 @@ function parseExplicitSwitchVenue(
   );
   if (strictVenueMatch) {
     const target = strictVenueMatch[1]!.trim();
-    const { venue: matchedVenue, ambiguous } = matchAvailableVenue(
-      target,
-      ctx.availableVenues,
-    );
+    const {
+      venue: matchedVenue,
+      ambiguous,
+      candidates,
+    } = matchAvailableVenue(target, ctx.availableVenues);
     if (matchedVenue) {
       const alreadyActive = matchedVenue.id === ctx.venue.id;
       return {
@@ -2781,8 +2836,10 @@ function parseExplicitSwitchVenue(
     }
 
     if (ambiguous) {
-      const venueSuggestions = ctx.availableVenues
-        .slice(0, 3)
+      const suggestionPool =
+        candidates.length > 0 ? candidates : ctx.availableVenues;
+      const venueSuggestions = suggestionPool
+        .slice(0, 4)
         .map((v) => `switch to ${v.name}`);
       return makeNotFound(
         rawQuery,
@@ -2807,7 +2864,7 @@ function parseExplicitSwitchVenue(
     }
 
     const venueSuggestions = ctx.availableVenues
-      .slice(0, 3)
+      .slice(0, 4)
       .map((v) => `switch to ${v.name}`);
     return makeNotFound(
       rawQuery,
@@ -2827,10 +2884,11 @@ function parseExplicitSwitchVenue(
       return null;
     }
 
-    const { venue: matchedVenue } = matchAvailableVenue(
-      target,
-      ctx.availableVenues,
-    );
+    const {
+      venue: matchedVenue,
+      ambiguous,
+      candidates,
+    } = matchAvailableVenue(target, ctx.availableVenues);
     if (matchedVenue) {
       const alreadyActive = matchedVenue.id === ctx.venue.id;
       return {
@@ -2842,6 +2900,19 @@ function parseExplicitSwitchVenue(
           ? `Already viewing ${matchedVenue.name}.`
           : `Switching venue to ${matchedVenue.name}.`,
       };
+    }
+
+    if (ambiguous && candidates.length >= 2) {
+      const venueSuggestions = candidates
+        .slice(0, 4)
+        .map((v) => `switch to ${v.name}`);
+      return makeNotFound(
+        rawQuery,
+        `"${target}" matches multiple venues. Please be more specific.`,
+        ctx,
+        null,
+        venueSuggestions,
+      );
     }
   }
 
@@ -2920,11 +2991,11 @@ export function parseNaturalLanguageQuery(
   }
 
   // 10. Bare venue name fallback (e.g. "National Stadium", "Indoor Stadium")
-  const { venue: bareVenue } = matchAvailableVenue(
-    rawQuery,
-    ctx.availableVenues,
-    { bareFallback: true },
-  );
+  const {
+    venue: bareVenue,
+    ambiguous: bareVenueAmbiguous,
+    candidates: bareVenueCandidates,
+  } = matchAvailableVenue(rawQuery, ctx.availableVenues, { bareFallback: true });
   if (bareVenue) {
     const alreadyActive = bareVenue.id === ctx.venue.id;
     return {
@@ -2938,7 +3009,7 @@ export function parseNaturalLanguageQuery(
     };
   }
 
-  // 11. Bare track match fallback (unambiguous track composer/title)
+  // 11. Bare track match fallback (unambiguous track composer/title; checked before bare venue ambiguity so tracks are never shadowed)
   if (ctx.availableTracks && ctx.availableTracks.length > 0) {
     const bareTrack = matchTrack(rawQuery, ctx.availableTracks, {
       bareFallback: true,
@@ -2955,6 +3026,20 @@ export function parseNaturalLanguageQuery(
         summary: `Playing track: ${label}.`,
       };
     }
+  }
+
+  // 11b. Bare twin-venue ambiguity (e.g. bare "Victoria" or "Esplanade")
+  if (bareVenueAmbiguous && bareVenueCandidates.length >= 2) {
+    const venueSuggestions = bareVenueCandidates
+      .slice(0, 4)
+      .map((v) => `switch to ${v.name}`);
+    return makeNotFound(
+      rawQuery,
+      `"${normalizeWhitespace(rawQuery)}" matches multiple venues. Please be more specific.`,
+      ctx,
+      null,
+      venueSuggestions,
+    );
   }
 
   // 12. Unknown fallback with dynamic venue-tailored examples

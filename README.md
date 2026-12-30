@@ -1,12 +1,18 @@
 # Stadium Viz
 
-Interactive 100% client-side browser-based **3D architectural sightline visualizer** and **real-time spatial acoustic simulator** for concert halls, arenas, and stadiums worldwide — pre-configured with three contrasting Singaporean venues and built to deploy as a static GitHub Pages app.
+Interactive 100% client-side browser-based **3D architectural sightline visualizer** and **real-time spatial acoustic simulator** for concert halls, theatres, arenas, and stadiums worldwide — pre-configured with nine contrasting Singaporean venues and built to deploy as a static GitHub Pages app.
 
 ## Featured Singaporean Venues
 
 | Venue | Capacity | Architecture & Acoustic Highlights |
 | --- | --- | --- |
 | **Esplanade Concert Hall** | 1,825 seats | Modified shoebox-with-galleries (`Stalls`, `Foyer Stalls`, `Circle 1–3`, `Choir Stalls`), semi-circular Tasmanian Oak stage, Klais pipe organ, adjustable overhead acoustic canopy, coupled reverberation chambers (`RT60 ~1.6 s – 2.2 s`) |
+| **Esplanade Theatre** | 1,950 seats | 4-level European horseshoe opera & lyric theatre (`Stalls`, `Circle 1–3` + side boxes), proscenium arch & velvet cyclorama, musical/opera/spoken-drama presets (`RT60 ~1.0 s – 1.5 s`) |
+| **Victoria Concert Hall** | 673 seats | Neo-classical shoebox concert hall (`Stalls`, rear `Circle`), 2,012-pipe Johannes Klais organ, adjustable overhead acoustic reflectors, fluted plaster pilasters & coffered ceiling (`RT60 ~1.3 s – 1.9 s`) |
+| **Victoria Theatre** | 614 seats | Intimate heritage neo-classical proscenium theatre (`Stalls`, horseshoe `Circle` + side wings), tight speech-intelligibility drama & dance acoustics (`RT60 ~0.95 s – 1.3 s`) |
+| **The Star Theatre** | 5,142 seats | Large-scale horseshoe performing arts & concert theatre (`Stalls`, `Circle 1`, `Circle 2`, exact 1:1 capacity), proscenium arch, concert LED wall, L-Acoustics line arrays (`RT60 ~1.35 s – 1.8 s`) |
+| **Sands Theatre at Marina Bay Sands** | 2,155 seats | Broadway / West End 3-tier proscenium theatre (`Stalls`, `Dress Circle` with VIP side boxes, rear `Grand Circle`), touring musical & live orchestra presets (`RT60 ~1.1 s – 1.45 s`) |
+| **Capitol Theatre** | 977 seats | 1930s Art Deco proscenium & domed heritage theatre (`Stalls`, rear `Circle`), fluted gilded pilasters & sunburst ceiling dome medallion (`RT60 ~1.0 s – 1.4 s`) |
 | **Singapore Indoor Stadium** | 1,890 seats | Diamond-roof multi-purpose arena (`Arena Floor`, `Lower Bowl`, `Upper Bowl`), cantilevered overhangs, flown line-array PA rigs, concert LED stage wall |
 | **Singapore National Stadium** | 2,100 seats | 310 m free-span **retractable dome roof** (`Pitch Floor`, `Lower Tier`, `Mid Tier`, `Upper Tier`) — slide the dome open/closed in real time to hear & measure acoustics shift from enclosed dome (`~2.4 s`) to open sky (`~1.1 s`) |
 

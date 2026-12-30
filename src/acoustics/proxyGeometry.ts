@@ -172,6 +172,52 @@ export function buildAcousticProxyMesh(
     'stage-front-riser',
   );
 
+  // Optional proscenium arch walls flanking & framing the stagehouse opening
+  if (venue.architecture.stageShape === 'proscenium') {
+    const proscZ = stageFrontZ - Math.min(1.5, venue.stage.depthM * 0.14);
+    const openHalfW = Math.min(halfW - 0.5, stageHalfW + 0.45);
+    const openTopY = Math.min(
+      ceilingHeightM - 1.2,
+      stageY + Math.min(11.5, Math.max(6.8, venue.stage.widthM * 0.56)),
+    );
+
+    if (halfW - openHalfW > 0.25) {
+      // Left proscenium splay/wing wall
+      pushQuad(
+        triangles,
+        { x: -halfW, y: 0, z: proscZ },
+        { x: -openHalfW, y: 0, z: proscZ },
+        { x: -openHalfW, y: ceilingHeightM, z: proscZ },
+        { x: -halfW, y: ceilingHeightM, z: proscZ },
+        'walls',
+        'proscenium-wall-left',
+      );
+      // Right proscenium splay/wing wall
+      pushQuad(
+        triangles,
+        { x: openHalfW, y: 0, z: proscZ },
+        { x: halfW, y: 0, z: proscZ },
+        { x: halfW, y: ceilingHeightM, z: proscZ },
+        { x: openHalfW, y: ceilingHeightM, z: proscZ },
+        'walls',
+        'proscenium-wall-right',
+      );
+    }
+
+    if (ceilingHeightM - openTopY > 0.4) {
+      // Upper proscenium header spandrel
+      pushQuad(
+        triangles,
+        { x: -openHalfW, y: openTopY, z: proscZ },
+        { x: openHalfW, y: openTopY, z: proscZ },
+        { x: openHalfW, y: ceilingHeightM, z: proscZ },
+        { x: -openHalfW, y: ceilingHeightM, z: proscZ },
+        'walls',
+        'proscenium-header',
+      );
+    }
+  }
+
   // 5. Elevated balconies (underside soffits, upward seated decks, fascias, and side gallery slabs)
   for (const b of venue.balconies) {
     const outerX = Math.min(halfW, b.sideOuterX);
@@ -207,41 +253,48 @@ export function buildAcousticProxyMesh(
       `balcony-${b.tierId}-fascia`,
     );
 
-    // Side gallery left & right slabs (underside soffit + upward seated deck)
-    for (const sign of [-1, 1] as const) {
-      const innerX = sign * b.sideInnerX;
-      const sideOutX = sign * outerX;
-      const xMin = Math.min(innerX, sideOutX);
-      const xMax = Math.max(innerX, sideOutX);
-      const tag = sign < 0 ? 'left' : 'right';
-      pushQuad(
-        triangles,
-        { x: xMin, y: b.sideSoffitY, z: b.sideStartZ },
-        { x: xMax, y: b.sideSoffitY, z: b.sideStartZ },
-        { x: xMax, y: b.sideSoffitY, z: b.sideEndZ },
-        { x: xMin, y: b.sideSoffitY, z: b.sideEndZ },
-        'balcony',
-        `balcony-${b.tierId}-side-${tag}`,
-      );
-      pushQuad(
-        triangles,
-        { x: innerX, y: b.sideFrontY, z: b.sideStartZ },
-        { x: innerX, y: b.sideFrontY, z: b.sideEndZ },
-        { x: sideOutX, y: b.sideRearY, z: b.sideEndZ },
-        { x: sideOutX, y: b.sideRearY, z: b.sideStartZ },
-        'floor',
-        `balcony-${b.tierId}-side-seating-${tag}`,
-      );
-      // Side gallery inner fascia
-      pushQuad(
-        triangles,
-        { x: innerX, y: b.sideSoffitY, z: b.sideStartZ },
-        { x: innerX, y: b.sideSoffitY, z: b.sideEndZ },
-        { x: innerX, y: b.sideFrontY + 0.8, z: b.sideEndZ },
-        { x: innerX, y: b.sideFrontY + 0.8, z: b.sideStartZ },
-        'balcony',
-        `balcony-${b.tierId}-side-fascia-${tag}`,
-      );
+    // Side gallery left & right slabs (only emitted when balcony includes side wings)
+    const hasSideGalleries =
+      b.hasSideGalleries !== false &&
+      b.sideEndZ > b.sideStartZ &&
+      outerX > b.sideInnerX + 0.05;
+
+    if (hasSideGalleries) {
+      for (const sign of [-1, 1] as const) {
+        const innerX = sign * b.sideInnerX;
+        const sideOutX = sign * outerX;
+        const xMin = Math.min(innerX, sideOutX);
+        const xMax = Math.max(innerX, sideOutX);
+        const tag = sign < 0 ? 'left' : 'right';
+        pushQuad(
+          triangles,
+          { x: xMin, y: b.sideSoffitY, z: b.sideStartZ },
+          { x: xMax, y: b.sideSoffitY, z: b.sideStartZ },
+          { x: xMax, y: b.sideSoffitY, z: b.sideEndZ },
+          { x: xMin, y: b.sideSoffitY, z: b.sideEndZ },
+          'balcony',
+          `balcony-${b.tierId}-side-${tag}`,
+        );
+        pushQuad(
+          triangles,
+          { x: innerX, y: b.sideFrontY, z: b.sideStartZ },
+          { x: innerX, y: b.sideFrontY, z: b.sideEndZ },
+          { x: sideOutX, y: b.sideRearY, z: b.sideEndZ },
+          { x: sideOutX, y: b.sideRearY, z: b.sideStartZ },
+          'floor',
+          `balcony-${b.tierId}-side-seating-${tag}`,
+        );
+        // Side gallery inner fascia
+        pushQuad(
+          triangles,
+          { x: innerX, y: b.sideSoffitY, z: b.sideStartZ },
+          { x: innerX, y: b.sideSoffitY, z: b.sideEndZ },
+          { x: innerX, y: b.sideFrontY + 0.8, z: b.sideEndZ },
+          { x: innerX, y: b.sideFrontY + 0.8, z: b.sideStartZ },
+          'balcony',
+          `balcony-${b.tierId}-side-fascia-${tag}`,
+        );
+      }
     }
   }
 

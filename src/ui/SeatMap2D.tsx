@@ -255,18 +255,58 @@ export const SeatMap2D = memo(function SeatMap2D({
   );
 
   const dotRadius =
-    visibleSeats.length > 1000 ? 2.1 : visibleSeats.length > 420 ? 2.7 : 3.4;
+    visibleSeats.length > 3500
+      ? 1.3
+      : visibleSeats.length > 1600
+        ? 1.65
+        : visibleSeats.length > 1000
+          ? 2.0
+          : visibleSeats.length > 420
+            ? 2.6
+            : 3.3;
 
-  const getSeatFill = (seat: Seat): string => {
-    if (seatColorMode === 'acoustic-heatmap' && heatmap) {
-      const score = heatmap.seats[seat.id];
-      if (!score) return '#334155';
-      return sampleHeatmapHex(
-        normalizeHeatmapMetric(score, heatmap, heatmapMetric),
+  // Memoize bulk SVG seat dots independently of hoveredSeatId & selectedSeatId
+  // (both render via dedicated overlay rings above) so hovering & clicking in
+  // dense 5,142-seat venues never reconciles thousands of <circle> nodes.
+  const seatDotsElements = useMemo(() => {
+    const getFill = (seat: Seat): string => {
+      if (seatColorMode === 'acoustic-heatmap' && heatmap) {
+        const score = heatmap.seats[seat.id];
+        if (!score) return '#334155';
+        return sampleHeatmapHex(
+          normalizeHeatmapMetric(score, heatmap, heatmapMetric),
+        );
+      }
+      return fabricFill;
+    };
+
+    const hasHighlights = highlightedSeatSet.size > 0;
+    return visibleSeats.map((seat) => {
+      const { cx, cy } = mapGeometry.toSvg(seat.map2D.x, seat.map2D.y);
+      const isHighlighted = highlightedSeatSet.has(seat.id);
+      return (
+        <circle
+          key={seat.id}
+          data-seat-id={seat.id}
+          cx={cx}
+          cy={cy}
+          r={dotRadius}
+          fill={getFill(seat)}
+          opacity={isHighlighted ? 1 : hasHighlights ? 0.42 : 0.86}
+          className="seatmap-dot"
+        />
       );
-    }
-    return fabricFill;
-  };
+    });
+  }, [
+    visibleSeats,
+    mapGeometry,
+    dotRadius,
+    seatColorMode,
+    heatmap,
+    heatmapMetric,
+    fabricFill,
+    highlightedSeatSet,
+  ]);
 
   const inspectSeat =
     (hoveredSeatId ? seatById.get(hoveredSeatId) : null) ??
@@ -408,6 +448,28 @@ export const SeatMap2D = memo(function SeatMap2D({
                 stroke="rgba(217, 165, 84, 0.45)"
                 strokeWidth={1}
               />
+              {venue.architecture.stageShape === 'proscenium' && (
+                <>
+                  <line
+                    x1={mapGeometry.stageRect.x - 10}
+                    y1={mapGeometry.stageRect.y + mapGeometry.stageRect.height - 3}
+                    x2={mapGeometry.stageRect.x + 2}
+                    y2={mapGeometry.stageRect.y + mapGeometry.stageRect.height - 3}
+                    stroke="rgba(240, 194, 118, 0.85)"
+                    strokeWidth={2.5}
+                    strokeLinecap="round"
+                  />
+                  <line
+                    x1={mapGeometry.stageRect.x + mapGeometry.stageRect.width - 2}
+                    y1={mapGeometry.stageRect.y + mapGeometry.stageRect.height - 3}
+                    x2={mapGeometry.stageRect.x + mapGeometry.stageRect.width + 10}
+                    y2={mapGeometry.stageRect.y + mapGeometry.stageRect.height - 3}
+                    stroke="rgba(240, 194, 118, 0.85)"
+                    strokeWidth={2.5}
+                    strokeLinecap="round"
+                  />
+                </>
+              )}
               <text
                 x={mapGeometry.stageRect.x + mapGeometry.stageRect.width * 0.5}
                 y={mapGeometry.stageRect.y + mapGeometry.stageRect.height * 0.5 + 3}
@@ -421,7 +483,7 @@ export const SeatMap2D = memo(function SeatMap2D({
               </text>
             </g>
 
-            {/* Seat Dots (delegated pointer/click handlers to avoid per-seat closures) */}
+            {/* Seat Dots (delegated pointer/click handlers + memoized independent of hover) */}
             <g
               onPointerMove={(e) => {
                 const target = e.target as SVGElement | null;
@@ -438,32 +500,7 @@ export const SeatMap2D = memo(function SeatMap2D({
                 }
               }}
             >
-              {visibleSeats.map((seat) => {
-                const { cx, cy } = mapGeometry.toSvg(
-                  seat.map2D.x,
-                  seat.map2D.y,
-                );
-                return (
-                  <circle
-                    key={seat.id}
-                    data-seat-id={seat.id}
-                    cx={cx}
-                    cy={cy}
-                    r={dotRadius}
-                    fill={getSeatFill(seat)}
-                    opacity={
-                      seat.id === selectedSeatId ||
-                      seat.id === hoveredSeatId ||
-                      highlightedSeatSet.has(seat.id)
-                        ? 1
-                        : highlightedSeatSet.size > 0
-                          ? 0.42
-                          : 0.86
-                    }
-                    className="seatmap-dot"
-                  />
-                );
-              })}
+              {seatDotsElements}
             </g>
 
             {/* Priority Ring Overlays: Search Matches, Compare A, Compare B, Selected, Hovered */}

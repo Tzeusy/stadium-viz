@@ -3,10 +3,16 @@
 ## Project Purpose
 Interactive 100% client-side browser-based 3D architectural visualizer and real-time spatial acoustic simulator for stadiums, arenas, and concert halls worldwide, built for static GitHub Pages deployment. Users inspect seat-level stage sightlines, explore synchronized 2D/3D seat maps, query seats and hall controls in natural language, and audition multi-stem public-domain or uploaded music tracks with position-accurate room acoustics.
 
-**Pre-Configured Singapore Venues:**
+**Pre-Configured Singapore Venues (9 total):**
 1. **Esplanade Concert Hall (`esplanade-concert-hall`, 1,825 seats):** Modified shoebox-with-galleries (`Stalls`, `Foyer Stalls`, `Circle 1–3`, `Choir Stalls`), semi-circular Tasmanian Oak stage, Klais pipe organ, adjustable overhead acoustic canopy, coupled reverberation chambers (`RT60 ~1.6 s – 2.2 s`).
-2. **Singapore Indoor Stadium (`singapore-indoor-stadium`, 1,890 seats):** Diamond-roof multi-purpose arena (`Arena Floor`, `Lower Bowl`, `Upper Bowl`), cantilevered overhangs, concert LED stage wall, flown line-array PA rigs.
-3. **Singapore National Stadium (`singapore-national-stadium`, 2,100 seats):** 310 m free-span retractable dome roof (`Pitch Floor`, `Lower Tier`, `Mid Tier`, `Upper Tier`) with animated roof opening/closing that physically shifts acoustics from enclosed dome (`~2.4 s`) to open sky (`~1.1 s`).
+2. **Esplanade Theatre (`esplanade-theatre`, 1,950 seats):** 4-level European horseshoe opera & lyric theatre (`Stalls`, `Circle 1–3` + side boxes) with proscenium arch & pleated cyclorama (`RT60 ~1.0 s – 1.5 s`).
+3. **Victoria Concert Hall (`victoria-concert-hall`, 673 seats):** Neo-classical shoebox concert hall (`Stalls`, rear `Circle`) with fluted plaster pilasters, coffered ceiling, 2,012-pipe Klais pipe organ, and adjustable overhead reflectors (`RT60 ~1.3 s – 1.9 s`).
+4. **Victoria Theatre (`victoria-theatre`, 614 seats):** Intimate heritage neo-classical proscenium theatre (`Stalls`, horseshoe `Circle` + side wings) tuned for spoken drama and dance (`RT60 ~0.95 s – 1.3 s`).
+5. **The Star Theatre (`the-star-theatre`, 5,142 seats):** Exact 1:1 capacity 3-tier horseshoe performing arts & concert theatre (`Stalls`, `Circle 1`, `Circle 2`) with proscenium arch, concert LED wall, and L-Acoustics line arrays (`RT60 ~1.35 s – 1.8 s`).
+6. **Sands Theatre at Marina Bay Sands (`sands-theatre-mbs`, 2,155 seats):** Broadway / West End 3-tier proscenium theatre (`Stalls`, `Dress Circle` with VIP side boxes, rear `Grand Circle`, `RT60 ~1.1 s – 1.45 s`).
+7. **Capitol Theatre (`capitol-theatre`, 977 seats):** 1930s Art Deco proscenium & domed heritage theatre (`Stalls`, rear `Circle`) with fluted gilded piers and sunburst ceiling dome medallion (`RT60 ~1.0 s – 1.4 s`).
+8. **Singapore Indoor Stadium (`singapore-indoor-stadium`, 1,890 seats):** Diamond-roof multi-purpose arena (`Arena Floor`, `Lower Bowl`, `Upper Bowl`), cantilevered overhangs, concert LED stage wall, flown line-array PA rigs.
+9. **Singapore National Stadium (`singapore-national-stadium`, 2,100 seats):** 310 m free-span retractable dome roof (`Pitch Floor`, `Lower Tier`, `Mid Tier`, `Upper Tier`) with animated roof opening/closing that physically shifts acoustics from enclosed dome (`~2.4 s`) to open sky (`~1.1 s`).
 
 All core engines (`acoustics`, `audio`, `engine`, `query`, `ui`, `adapters`) are strictly venue-agnostic and accept any `VenueDefinition`.
 
@@ -25,7 +31,7 @@ All core engines (`acoustics`, `audio`, `engine`, `query`, `ui`, `adapters`) are
 - Vitest (unit, acoustic invariance, parser, and 3D geometry tests)
 
 ## Key File / Directory Map
-- `src/venues/` — Venue schemas, registry, and Singapore venue models (Esplanade, Indoor Stadium, National Stadium)
+- `src/venues/` — Venue schemas, shared builder helpers, registry, and 9 Singapore venue models (Esplanade Concert Hall & Theatre, Victoria Concert Hall & Theatre, The Star Theatre, Sands Theatre MBS, Capitol Theatre, Indoor Stadium, National Stadium)
 - `src/adapters/ticketing/` — `LiveSeatMapAdapter` interface, multi-venue mock live feed, and SISTIC stub
 - `src/acoustics/` — 3D acoustic proxy mesh, 6-band ray tracer, binaural RIR synthesizer, Web Worker, client
 - `src/audio/` — Public-domain multi-stem synth tracks, Web Audio playback, file upload decoding, dual-convolver crossfade

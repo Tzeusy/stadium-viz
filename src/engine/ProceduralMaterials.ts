@@ -20,6 +20,7 @@ export interface VenueMaterialSet {
   readonly metalRail: THREE.MeshStandardMaterial;
   readonly darkSteel: THREE.MeshStandardMaterial;
   readonly organPipe: THREE.MeshStandardMaterial;
+  readonly prosceniumCurtain: THREE.MeshStandardMaterial;
   readonly seatUpholstery: THREE.MeshStandardMaterial;
   readonly seatWoodShell: THREE.MeshStandardMaterial;
   readonly seatMetalFrame: THREE.MeshStandardMaterial;
@@ -114,6 +115,8 @@ export class ProceduralMaterialLibrary {
   private readonly timberLouvrePair: ProceduralTexturePair;
   private readonly velvetPair: ProceduralTexturePair;
   private readonly concretePair: ProceduralTexturePair;
+  private readonly plasterPair: ProceduralTexturePair;
+  private readonly curtainPair: ProceduralTexturePair;
   private readonly brushedMetalPair: ProceduralTexturePair;
 
   constructor(maxAnisotropy = 8) {
@@ -124,6 +127,8 @@ export class ProceduralMaterialLibrary {
     this.timberLouvrePair = this.buildTimberLouvreTextures(128, 202);
     this.velvetPair = this.buildVelvetTextures(64, 303);
     this.concretePair = this.buildConcreteTextures(128, 404);
+    this.plasterPair = this.buildPlasterTextures(128, 606);
+    this.curtainPair = this.buildCurtainPleatTextures(128, 707);
     this.brushedMetalPair = this.buildBrushedMetalTextures(64, 505);
   }
 
@@ -365,6 +370,92 @@ export class ProceduralMaterialLibrary {
     };
   }
 
+  private buildPlasterTextures(
+    size: number,
+    seed: number,
+  ): ProceduralTexturePair {
+    const rand = mulberry32(seed);
+    const cBuf = new Uint8Array(size * size * 4);
+    const bBuf = new Uint8Array(size * size * 4);
+    const rBuf = new Uint8Array(size * size * 4);
+
+    // Subtle classical lime plaster / stucco panels with recessed moulding seams
+    const panelSize = size / 2;
+    for (let y = 0; y < size; y += 1) {
+      const ly = y % panelSize;
+      const borderY = ly < 2 || ly > panelSize - 3;
+      for (let x = 0; x < size; x += 1) {
+        const idx = (y * size + x) * 4;
+        const lx = x % panelSize;
+        const borderX = lx < 2 || lx > panelSize - 3;
+        const subtleGrain =
+          Math.sin(x * 0.09 + y * 0.06) * 4 +
+          Math.cos(x * 0.17 - y * 0.11) * 3 +
+          (rand() - 0.5) * 6;
+        if (borderX || borderY) {
+          setRgba(cBuf, idx, 198 + subtleGrain, 194 + subtleGrain, 188 + subtleGrain);
+          setGray(bBuf, idx, 96);
+          setGray(rBuf, idx, 192);
+        } else {
+          const v = 236 + subtleGrain;
+          setRgba(cBuf, idx, v, v - 2, v - 5);
+          setGray(bBuf, idx, 134 + subtleGrain * 1.4);
+          setGray(rBuf, idx, 168 - subtleGrain * 0.6);
+        }
+      }
+    }
+
+    return {
+      map: this.trackTexture(
+        createDataTexture(cBuf, size, size, true, 6, 3, this.maxAnisotropy),
+      ),
+      bumpMap: this.trackTexture(
+        createDataTexture(bBuf, size, size, false, 6, 3, this.maxAnisotropy),
+      ),
+      roughnessMap: this.trackTexture(
+        createDataTexture(rBuf, size, size, false, 6, 3, this.maxAnisotropy),
+      ),
+    };
+  }
+
+  private buildCurtainPleatTextures(
+    size: number,
+    seed: number,
+  ): ProceduralTexturePair {
+    const rand = mulberry32(seed);
+    const cBuf = new Uint8Array(size * size * 4);
+    const bBuf = new Uint8Array(size * size * 4);
+    const rBuf = new Uint8Array(size * size * 4);
+
+    // Rich vertical theatrical velvet pleats
+    const pleats = 10;
+    for (let y = 0; y < size; y += 1) {
+      const drapeShade = 0.88 + 0.12 * Math.sin((y / size) * Math.PI);
+      for (let x = 0; x < size; x += 1) {
+        const idx = (y * size + x) * 4;
+        const phase = (x / size) * pleats * Math.PI * 2;
+        const fold = Math.sin(phase) * 0.5 + 0.5;
+        const micro = (rand() - 0.5) * 8;
+        const lum = (128 + fold * 112) * drapeShade + micro;
+        setGray(cBuf, idx, lum);
+        setGray(bBuf, idx, 42 + fold * 192);
+        setGray(rBuf, idx, 236 - fold * 48);
+      }
+    }
+
+    return {
+      map: this.trackTexture(
+        createDataTexture(cBuf, size, size, true, 3, 1, this.maxAnisotropy),
+      ),
+      bumpMap: this.trackTexture(
+        createDataTexture(bBuf, size, size, false, 3, 1, this.maxAnisotropy),
+      ),
+      roughnessMap: this.trackTexture(
+        createDataTexture(rBuf, size, size, false, 3, 1, this.maxAnisotropy),
+      ),
+    };
+  }
+
   private buildBrushedMetalTextures(
     size: number,
     seed: number,
@@ -454,10 +545,22 @@ export class ProceduralMaterialLibrary {
   ): VenueMaterialSet {
     const { palette, wallTreatment } = architecture;
     const isTimberHall = wallTreatment === 'timber-louvres';
+    const isPlasterHall =
+      wallTreatment === 'neoclassical-plaster' ||
+      wallTreatment === 'art-deco-fluted';
+    const isWarmHall = isTimberHall || isPlasterHall;
     const isConcreteBowl = wallTreatment === 'concrete-bowl';
 
-    const wallTex = isTimberHall ? this.timberLouvrePair : this.concretePair;
-    const woodTex = isConcreteBowl ? this.concretePair : this.woodGrainPair;
+    const wallTex = isTimberHall
+      ? this.timberLouvrePair
+      : isPlasterHall
+        ? this.plasterPair
+        : this.concretePair;
+    const woodTex = isConcreteBowl
+      ? this.concretePair
+      : isPlasterHall
+        ? this.plasterPair
+        : this.woodGrainPair;
 
     const shell = new THREE.MeshStandardMaterial({
       color: new THREE.Color(palette.shellHex),
@@ -473,10 +576,10 @@ export class ProceduralMaterialLibrary {
       color: new THREE.Color(palette.woodPrimaryHex),
       map: wallTex.map,
       bumpMap: wallTex.bumpMap,
-      bumpScale: isTimberHall ? 0.14 : 0.08,
+      bumpScale: isTimberHall ? 0.14 : isPlasterHall ? 0.06 : 0.08,
       roughnessMap: wallTex.roughnessMap,
-      roughness: isTimberHall ? 0.56 : 0.72,
-      metalness: isTimberHall ? 0.04 : 0.18,
+      roughness: isTimberHall ? 0.56 : isPlasterHall ? 0.64 : 0.72,
+      metalness: isWarmHall ? 0.04 : 0.18,
     });
 
     const floor = new THREE.MeshStandardMaterial({
@@ -484,8 +587,8 @@ export class ProceduralMaterialLibrary {
         new THREE.Color(palette.woodAccentHex),
         0.35,
       ),
-      map: isTimberHall ? this.woodGrainPair.map : this.concretePair.map,
-      bumpMap: isTimberHall
+      map: isWarmHall ? this.woodGrainPair.map : this.concretePair.map,
+      bumpMap: isWarmHall
         ? this.woodGrainPair.bumpMap
         : this.concretePair.bumpMap,
       bumpScale: 0.03,
@@ -499,8 +602,8 @@ export class ProceduralMaterialLibrary {
       bumpMap: this.woodGrainPair.bumpMap,
       bumpScale: 0.035,
       roughnessMap: this.woodGrainPair.roughnessMap,
-      roughness: isTimberHall ? 0.42 : 0.58,
-      metalness: isTimberHall ? 0.04 : 0.12,
+      roughness: isWarmHall ? 0.42 : 0.58,
+      metalness: isWarmHall ? 0.04 : 0.12,
     });
 
     const stageTrim = new THREE.MeshStandardMaterial({
@@ -515,19 +618,23 @@ export class ProceduralMaterialLibrary {
       color: new THREE.Color(palette.woodPrimaryHex),
       map: woodTex.map,
       bumpMap: woodTex.bumpMap,
-      bumpScale: 0.05,
+      bumpScale: isPlasterHall ? 0.04 : 0.05,
       roughnessMap: woodTex.roughnessMap,
-      roughness: isConcreteBowl ? 0.74 : 0.48,
+      roughness: isConcreteBowl ? 0.74 : isPlasterHall ? 0.58 : 0.48,
       metalness: isConcreteBowl ? 0.12 : 0.05,
     });
 
     const woodAccent = new THREE.MeshStandardMaterial({
       color: new THREE.Color(palette.woodAccentHex),
-      map: woodTex.map,
-      bumpMap: woodTex.bumpMap,
+      map: isConcreteBowl ? this.concretePair.map : this.woodGrainPair.map,
+      bumpMap: isConcreteBowl
+        ? this.concretePair.bumpMap
+        : this.woodGrainPair.bumpMap,
       bumpScale: 0.05,
-      roughnessMap: woodTex.roughnessMap,
-      roughness: isConcreteBowl ? 0.78 : 0.56,
+      roughnessMap: isConcreteBowl
+        ? this.concretePair.roughnessMap
+        : this.woodGrainPair.roughnessMap,
+      roughness: isConcreteBowl ? 0.78 : 0.54,
       metalness: isConcreteBowl ? 0.14 : 0.06,
     });
 
@@ -574,6 +681,16 @@ export class ProceduralMaterialLibrary {
       roughnessMap: this.brushedMetalPair.roughnessMap,
       roughness: 0.24,
       metalness: 0.92,
+    });
+
+    const prosceniumCurtain = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(palette.seatFabricHex).multiplyScalar(0.88),
+      map: this.curtainPair.map,
+      bumpMap: this.curtainPair.bumpMap,
+      bumpScale: 0.14,
+      roughnessMap: this.curtainPair.roughnessMap,
+      roughness: 0.88,
+      metalness: 0.03,
     });
 
     // White base albedo so per-instance seat colors multiply with full fidelity!
@@ -659,6 +776,7 @@ export class ProceduralMaterialLibrary {
       metalRail,
       darkSteel,
       organPipe,
+      prosceniumCurtain,
       seatUpholstery,
       seatWoodShell,
       seatMetalFrame,
@@ -682,6 +800,7 @@ export class ProceduralMaterialLibrary {
       metalRail,
       darkSteel,
       organPipe,
+      prosceniumCurtain,
       seatUpholstery,
       seatWoodShell,
       seatMetalFrame,

@@ -240,4 +240,50 @@ describe('3D Engine CameraRig & Venue Riser Invariants', () => {
     builder.dispose();
     materialLib.dispose();
   });
+
+  it('builds 3D scenes for all theatre architectural primitives (proscenium arch, neoclassical, Art Deco, rear-only balconies, 5,142-seat Star Theatre)', () => {
+    const materialLib = new ProceduralMaterialLibrary(2);
+    const builder = new VenueSceneBuilder(materialLib);
+    const scene = new THREE.Scene();
+
+    // 1. Victoria Concert Hall: neoclassical plaster + pipe organ + canopy + rear-only balcony
+    const vch = getVenueById('victoria-concert-hall')!;
+    builder.buildVenue(vch, scene);
+    expect(builder.root.getObjectByName('PipeOrganFacade')).toBeDefined();
+    expect(builder.root.getObjectByName('AcousticCanopyAssembly')).toBeDefined();
+    expect(builder.root.getObjectByName('ProsceniumArchAssembly')).toBeUndefined();
+    // Rear-only balcony omits left/right side gallery wings (only rear deck + fascia + LED + rail + aisle LED = 5 children)
+    const vchCircleBalcony = builder.root.getObjectByName('Balcony_circle');
+    expect(vchCircleBalcony).toBeDefined();
+    expect(vchCircleBalcony!.children.length).toBe(5);
+
+    // 2. Capitol Theatre: Art Deco fluted walls + proscenium arch + velvet curtain backdrop
+    const cap = getVenueById('capitol-theatre')!;
+    builder.buildVenue(cap, scene);
+    expect(builder.root.getObjectByName('ProsceniumArchAssembly')).toBeDefined();
+    expect(builder.root.getObjectByName('ProsceniumCurtainBackdrop')).toBeDefined();
+
+    // 3. The Star Theatre (5,142 seats): proscenium arch + LED wall + high-density shadow caps
+    const star = getVenueById('the-star-theatre')!;
+    builder.buildVenue(star, scene);
+    expect(builder.root.getObjectByName('ProsceniumArchAssembly')).toBeDefined();
+    const seatsMesh = builder.root.getObjectByName('SeatsUpholstery') as
+      | THREE.InstancedMesh
+      | undefined;
+    expect(seatsMesh).toBeDefined();
+    expect(seatsMesh!.count).toBe(5142);
+    // Dense 5,142-seat theatre disables per-seat & per-audience shadow casting to preserve 60fps
+    expect(seatsMesh!.castShadow).toBe(false);
+    const audienceBodies = builder.root.getObjectByName('SeatedAudienceBodies') as
+      | THREE.InstancedMesh
+      | undefined;
+    const audienceHeads = builder.root.getObjectByName('SeatedAudienceHeads') as
+      | THREE.InstancedMesh
+      | undefined;
+    expect(audienceBodies?.castShadow).toBe(false);
+    expect(audienceHeads?.castShadow).toBe(false);
+
+    builder.dispose();
+    materialLib.dispose();
+  });
 });
