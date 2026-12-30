@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Compass,
   Eye,
+  Info,
   Link2,
   Search,
   SlidersHorizontal,
@@ -48,6 +49,7 @@ import type {
 import { AcousticInspector } from './AcousticInspector';
 import { AudioDeck } from './AudioDeck';
 import { GraphicsPopover } from './GraphicsPopover';
+import { InfoModal } from './InfoModal';
 import { QueryBar, type QueryOutcomeBanner } from './QueryBar';
 import { SeatMap2D } from './SeatMap2D';
 
@@ -291,6 +293,7 @@ export function App() {
   const [rightCollapsed, setRightCollapsed] = useState<boolean>(false);
   const [queryOpen, setQueryOpen] = useState<boolean>(false);
   const [graphicsOpen, setGraphicsOpen] = useState<boolean>(false);
+  const [infoOpen, setInfoOpen] = useState<boolean>(false);
   const [linkCopied, setLinkCopied] = useState<boolean>(false);
   const [outcomeBanner, setOutcomeBanner] = useState<QueryOutcomeBanner | null>(
     null,
@@ -1168,6 +1171,7 @@ export function App() {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         setGraphicsOpen(false);
+        setInfoOpen(false);
         setQueryOpen((prev) => !prev);
         return;
       }
@@ -1176,6 +1180,11 @@ export function App() {
         if (queryOpen) {
           event.preventDefault();
           setQueryOpen(false);
+          return;
+        }
+        if (infoOpen) {
+          event.preventDefault();
+          setInfoOpen(false);
           return;
         }
         if (graphicsOpen) {
@@ -1201,7 +1210,8 @@ export function App() {
         event.key === '/' &&
         !event.ctrlKey &&
         !event.metaKey &&
-        !event.altKey
+        !event.altKey &&
+        !infoOpen
       ) {
         event.preventDefault();
         setGraphicsOpen(false);
@@ -1215,7 +1225,8 @@ export function App() {
         !event.metaKey &&
         !event.altKey &&
         !queryOpen &&
-        !graphicsOpen
+        !graphicsOpen &&
+        !infoOpen
       ) {
         event.preventDefault();
         void handleTogglePlay();
@@ -1230,6 +1241,7 @@ export function App() {
         !event.altKey &&
         !queryOpen &&
         !graphicsOpen &&
+        !infoOpen &&
         compareSeatAId &&
         compareSeatBId
       ) {
@@ -1243,6 +1255,7 @@ export function App() {
   }, [
     queryOpen,
     graphicsOpen,
+    infoOpen,
     cameraMode,
     compareSeatAId,
     compareSeatBId,
@@ -1573,13 +1586,14 @@ export function App() {
             )}
           </div>
 
-          {/* Right: Command Bar Trigger, Sound Rays, Copy Link, Graphics */}
+          {/* Right: Command Bar Trigger, Sound Rays, Copy Link, Graphics, About */}
           <div className="top-bar-group top-bar-group--right">
             <button
               type="button"
               className="query-trigger-btn"
               onClick={() => {
                 setGraphicsOpen(false);
+                setInfoOpen(false);
                 setQueryOpen(true);
               }}
               aria-label="Open natural-language command bar"
@@ -1641,6 +1655,7 @@ export function App() {
               className={`hud-btn ${graphicsOpen ? 'is-active' : ''}`}
               onClick={() => {
                 setQueryOpen(false);
+                setInfoOpen(false);
                 setGraphicsOpen((prev) => !prev);
               }}
               aria-expanded={graphicsOpen}
@@ -1648,6 +1663,22 @@ export function App() {
             >
               <SlidersHorizontal size={13} strokeWidth={1.75} />
               <span className="btn-label-hide-md">Graphics</span>
+            </button>
+
+            <button
+              type="button"
+              className={`hud-btn hud-btn--info ${infoOpen ? 'is-active' : ''}`}
+              onClick={() => {
+                setQueryOpen(false);
+                setGraphicsOpen(false);
+                setInfoOpen((prev) => !prev);
+              }}
+              aria-haspopup="dialog"
+              aria-expanded={infoOpen}
+              aria-label="About Stadium Viz"
+              title="About Stadium Viz"
+            >
+              <Info size={14} strokeWidth={1.75} aria-hidden="true" />
             </button>
 
             <GraphicsPopover
@@ -1839,6 +1870,14 @@ export function App() {
           }}
         />
       </div>
+
+      {/* About / Info Dialog (root stacking context above HUD & viewport banners) */}
+      <InfoModal
+        isOpen={infoOpen}
+        onClose={() => setInfoOpen(false)}
+        venues={availableVenues}
+        activeVenueId={venue.id}
+      />
     </div>
   );
 }

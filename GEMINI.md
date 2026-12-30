@@ -37,7 +37,7 @@ All core engines (`acoustics`, `audio`, `engine`, `query`, `ui`, `adapters`) are
 - `src/audio/` — Public-domain multi-stem synth tracks, Web Audio playback, file upload decoding, dual-convolver crossfade
 - `src/engine/` — Three.js WebGPU/TSL renderer, procedural PBR library, venue-agnostic 3D scene builder, camera rig, ray overlay
 - `src/query/` — Deterministic natural-language seat/venue/acoustics query parser
-- `src/ui/` — React HUD (`App`, `SeatMap2D`, `AcousticInspector`, `AudioDeck`, `QueryBar`, `GraphicsPopover`, `styles.css`)
+- `src/ui/` — React HUD (`App`, `SeatMap2D`, `AcousticInspector`, `AudioDeck`, `QueryBar`, `GraphicsPopover`, `InfoModal`, `aboutInfo`, `styles.css`)
 - `public/models/` — Blender-sculpted `.glb` hero assets (`concert-seat.glb`, `grand-piano.glb`, `line-array.glb`)
 - `public/audio/` — Lazy-loaded full-length Public Domain symphony orchestra recordings (`dvorak-new-world-iv.mp3`, `holst-mars.mp3`)
 - `tools/` — Agentic-CI manifest (`host-tools.json`), AST static graph/guards (`guards.mjs`), native test contract CLI (`test-cli.mjs`), and committed-tree hermetic gate (`gate.mjs`)
