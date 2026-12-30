@@ -282,7 +282,6 @@ export function QueryBar({
             </div>
             <div className="query-match-list" role="listbox" aria-label="Seat search matches">
               {liveMatches.map((seat, idx) => {
-                const ticket = queryContext.eventMap?.seatStates[seat.id];
                 const isSelectedRow = idx === activeMatchIndex;
                 return (
                   <button
@@ -304,7 +303,6 @@ export function QueryBar({
                     <span className="query-match-label">{seat.label}</span>
                     <span className="query-match-meta mono">
                       {seat.sightline.distanceToStageM.toFixed(1)} m
-                      {ticket ? ` · ${ticket.status}` : ` · ${seat.priceCategory}`}
                     </span>
                   </button>
                 );

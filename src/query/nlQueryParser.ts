@@ -1309,10 +1309,13 @@ export function buildSuggestedQueries(ctx: QueryContext): readonly string[] {
 function buildGuidanceText(ctx: QueryContext): string {
   const tier = findPrimaryTierInVenue(ctx.venue);
   const tierHint = tier ? `e.g. "${tier.name}"` : 'any section';
+  const hasEventMap = getValidEventMap(ctx) !== null;
   const capabilities: string[] = [
     `jump to a seat (${tierHint})`,
     'compare two seats',
-    'find best acoustics or cheapest available',
+    hasEventMap
+      ? 'find best acoustics or cheapest available'
+      : 'find best acoustics or sightlines',
   ];
   if (ctx.venue.enclosureType === 'retractable-roof') {
     capabilities.push('open/close the retractable roof');

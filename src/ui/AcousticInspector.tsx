@@ -13,10 +13,6 @@ import {
   type SeatAcousticAnalysis,
   type SlapBackRisk,
 } from '../acoustics';
-import type {
-  SeatAvailabilityStatus,
-  SeatTicketingState,
-} from '../adapters/ticketing';
 import type { Seat, SightlineQuality } from '../venues/types';
 
 export interface AcousticInspectorProps {
@@ -24,8 +20,6 @@ export interface AcousticInspectorProps {
   readonly analysis: SeatAcousticAnalysis | null;
   readonly isSimulating: boolean;
   readonly simulationError: string | null;
-  readonly ticketingState: SeatTicketingState | null;
-  readonly currency: 'SGD' | 'USD';
   readonly compareSeatA: Seat | null;
   readonly compareSeatB: Seat | null;
   readonly compareAnalysisA: SeatAcousticAnalysis | null;
@@ -45,10 +39,6 @@ function formatSigned(val: number, digits = 1): string {
   return `${prefix}${rounded.toFixed(digits)}`;
 }
 
-function formatCurrency(price: number, currency: 'SGD' | 'USD'): string {
-  return currency === 'SGD' ? `S$${price}` : `$${price}`;
-}
-
 function sightlineBadge(quality: SightlineQuality): {
   label: string;
   className: string;
@@ -64,22 +54,6 @@ function sightlineBadge(quality: SightlineQuality): {
       return { label: 'Rear Stage', className: 'badge--amber' };
     case 'under-balcony':
       return { label: 'Under Balcony', className: 'badge--amber' };
-  }
-}
-
-function statusBadge(status: SeatAvailabilityStatus): {
-  label: string;
-  className: string;
-} {
-  switch (status) {
-    case 'available':
-      return { label: 'Available', className: 'badge--emerald' };
-    case 'held':
-      return { label: 'Held', className: 'badge--amber' };
-    case 'sold':
-      return { label: 'Sold', className: 'badge--muted' };
-    case 'wheelchair':
-      return { label: 'Accessible', className: 'badge--cyan' };
   }
 }
 
@@ -379,8 +353,6 @@ export const AcousticInspector = memo(function AcousticInspector({
   analysis,
   isSimulating,
   simulationError,
-  ticketingState,
-  currency,
   compareSeatA,
   compareSeatB,
   compareAnalysisA,
@@ -464,7 +436,7 @@ export const AcousticInspector = memo(function AcousticInspector({
             </div>
           ) : (
             <>
-              {/* Seat Sightline & Ticket Metadata */}
+              {/* Seat Sightline Metadata */}
               <section className="panel-section">
                 <div className="seat-identity">
                   <div className="seat-identity-top">
@@ -500,23 +472,6 @@ export const AcousticInspector = memo(function AcousticInspector({
                     </span>
                   </div>
                 </div>
-
-                {ticketingState && (
-                  <div className="ticket-row">
-                    <div>
-                      <span className="ticket-price">
-                        {formatCurrency(ticketingState.price, currency)}
-                      </span>
-                      <span className="ticket-cat">{ticketingState.category}</span>
-                    </div>
-                    {(() => {
-                      const sb = statusBadge(ticketingState.status);
-                      return (
-                        <span className={`badge ${sb.className}`}>{sb.label}</span>
-                      );
-                    })()}
-                  </div>
-                )}
 
                 {seat.sightline.underOverhang && (
                   <div className="overhang-warning" role="note">

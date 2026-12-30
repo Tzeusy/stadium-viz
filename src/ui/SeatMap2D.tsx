@@ -1,12 +1,8 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, Map as MapIcon, Radio } from 'lucide-react';
+import { ChevronLeft, Map as MapIcon } from 'lucide-react';
 import type { SeatHeatmapScore, VenueAcousticHeatmap } from '../acoustics';
-import type {
-  LiveEventSeatMap,
-  SeatAvailabilityStatus,
-} from '../adapters/ticketing';
 import type { AcousticHeatmapMetric, SeatColorMode } from '../engine';
-import type { Seat, VenueDefinition } from '../venues/types';
+import type { Seat, SightlineQuality, VenueDefinition } from '../venues/types';
 
 export interface SeatMap2DProps {
   readonly venue: VenueDefinition;
@@ -17,22 +13,12 @@ export interface SeatMap2DProps {
   readonly highlightedSeatIds?: readonly string[];
   readonly seatColorMode: SeatColorMode;
   readonly heatmapMetric: AcousticHeatmapMetric;
-  readonly ticketingMap: LiveEventSeatMap | null;
   readonly heatmap: VenueAcousticHeatmap | null;
-  readonly liveFeedActive: boolean;
-  readonly onToggleLiveFeed: () => void;
   readonly onSelectSeat: (seatId: string) => void;
   readonly onHoverSeat: (seatId: string | null) => void;
   readonly collapsed: boolean;
   readonly onToggleCollapse: () => void;
 }
-
-const AVAILABILITY_HEX: Readonly<Record<SeatAvailabilityStatus, string>> = {
-  available: '#10b981',
-  sold: '#334155',
-  held: '#f59e0b',
-  wheelchair: '#06b6d4',
-};
 
 const HEATMAP_STOPS: ReadonlyArray<readonly [number, number, number]> = [
   [30, 27, 75], // #1e1b4b
@@ -91,8 +77,19 @@ function brightenHex(hex: string, factor = 1.45): string {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
-function formatPrice(price: number, currency: 'SGD' | 'USD'): string {
-  return currency === 'SGD' ? `S$${price}` : `$${price}`;
+function formatSightlineLabel(quality: SightlineQuality): string {
+  switch (quality) {
+    case 'unobstructed':
+      return 'Unobstructed';
+    case 'elevated':
+      return 'Elevated';
+    case 'side-angle':
+      return 'Side Angle';
+    case 'rear-stage':
+      return 'Rear Stage';
+    case 'under-balcony':
+      return 'Under Balcony';
+  }
 }
 
 function formatMetricLabel(metric: AcousticHeatmapMetric): string {
@@ -119,10 +116,7 @@ export const SeatMap2D = memo(function SeatMap2D({
   highlightedSeatIds = [],
   seatColorMode,
   heatmapMetric,
-  ticketingMap,
   heatmap,
-  liveFeedActive,
-  onToggleLiveFeed,
   onSelectSeat,
   onHoverSeat,
   collapsed,
@@ -264,10 +258,6 @@ export const SeatMap2D = memo(function SeatMap2D({
     visibleSeats.length > 1000 ? 2.1 : visibleSeats.length > 420 ? 2.7 : 3.4;
 
   const getSeatFill = (seat: Seat): string => {
-    if (seatColorMode === 'availability' && ticketingMap) {
-      const state = ticketingMap.seatStates[seat.id];
-      return AVAILABILITY_HEX[state?.status ?? 'available'];
-    }
     if (seatColorMode === 'acoustic-heatmap' && heatmap) {
       const score = heatmap.seats[seat.id];
       if (!score) return '#334155';
@@ -283,9 +273,6 @@ export const SeatMap2D = memo(function SeatMap2D({
     (selectedSeatId ? seatById.get(selectedSeatId) : null) ??
     null;
 
-  const inspectTicket = inspectSeat
-    ? ticketingMap?.seatStates[inspectSeat.id] ?? null
-    : null;
   const inspectHeat = inspectSeat
     ? heatmap?.seats[inspectSeat.id] ?? null
     : null;
@@ -650,13 +637,15 @@ export const SeatMap2D = memo(function SeatMap2D({
                     {inspectSeat.sightline.distanceToStageM.toFixed(1)} m
                   </span>
                 </span>
-                <span className="mono">
-                  {seatColorMode === 'acoustic-heatmap' && inspectHeat
-                    ? `Score ${Math.round(inspectHeat.overallScore)}`
-                    : inspectTicket && ticketingMap
-                      ? `${formatPrice(inspectTicket.price, ticketingMap.currency)} · ${inspectTicket.status}`
-                      : inspectSeat.priceCategory}
-                </span>
+                {seatColorMode === 'acoustic-heatmap' && inspectHeat ? (
+                  <span className="mono">
+                    Score {Math.round(inspectHeat.overallScore)}
+                  </span>
+                ) : (
+                  <span>
+                    {formatSightlineLabel(inspectSeat.sightline.quality)}
+                  </span>
+                )}
               </div>
             </>
           ) : (
@@ -668,65 +657,13 @@ export const SeatMap2D = memo(function SeatMap2D({
 
         {/* Mode-Specific Legend */}
         <div className="seatmap-legend">
-          {seatColorMode === 'availability' && (
-            <div className="legend-row">
-              <div className="legend-items">
-                <span className="legend-item">
-                  <span
-                    className="legend-swatch"
-                    style={{ background: AVAILABILITY_HEX.available }}
-                  />
-                  Avail
-                </span>
-                <span className="legend-item">
-                  <span
-                    className="legend-swatch"
-                    style={{ background: AVAILABILITY_HEX.held }}
-                  />
-                  Held
-                </span>
-                <span className="legend-item">
-                  <span
-                    className="legend-swatch"
-                    style={{ background: AVAILABILITY_HEX.sold }}
-                  />
-                  Sold
-                </span>
-                <span className="legend-item">
-                  <span
-                    className="legend-swatch"
-                    style={{ background: AVAILABILITY_HEX.wheelchair }}
-                  />
-                  Access
-                </span>
-              </div>
-              <button
-                type="button"
-                className={`live-pulse-btn ${liveFeedActive ? 'is-live' : ''}`}
-                onClick={onToggleLiveFeed}
-                aria-pressed={liveFeedActive}
-                title="Toggle simulated live seat availability updates"
-                tabIndex={collapsed ? -1 : 0}
-              >
-                {liveFeedActive ? (
-                  <span className="pulse-dot" />
-                ) : (
-                  <Radio size={10} strokeWidth={2} />
-                )}
-                <span>{liveFeedActive ? 'Feed On' : 'Feed Off'}</span>
-              </button>
-            </div>
-          )}
-
-          {seatColorMode === 'acoustic-heatmap' && (
+          {seatColorMode === 'acoustic-heatmap' ? (
             <div className="heatmap-bar-wrap">
               <span>Low</span>
               <div className="heatmap-bar" aria-hidden="true" />
               <span>{formatMetricLabel(heatmapMetric)}</span>
             </div>
-          )}
-
-          {seatColorMode === 'architectural' && (
+          ) : (
             <div className="legend-row">
               <div className="legend-items">
                 <span className="legend-item">

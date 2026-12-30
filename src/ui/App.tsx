@@ -20,10 +20,6 @@ import {
   type VenueAcousticHeatmap,
 } from '../acoustics';
 import {
-  MockLiveSeatMapAdapter,
-  type LiveEventSeatMap,
-} from '../adapters/ticketing';
-import {
   getSpatialTrackById,
   PUBLIC_DOMAIN_SPATIAL_TRACKS,
   resolveStemSoundSource,
@@ -280,13 +276,6 @@ export function App() {
   const [simulationError, setSimulationError] = useState<string | null>(null);
   const [heatmap, setHeatmap] = useState<VenueAcousticHeatmap | null>(null);
 
-  // Ticketing State
-  const [eventSnapshots, setEventSnapshots] = useState<
-    readonly LiveEventSeatMap[]
-  >([]);
-  const [activeEventId, setActiveEventId] = useState<string | null>(null);
-  const [liveFeedActive, setLiveFeedActive] = useState<boolean>(false);
-
   // Audio State
   const [activePublicTrackId, setActivePublicTrackId] = useState<string | null>(
     PUBLIC_DOMAIN_SPATIAL_TRACKS[0]?.id ?? null,
@@ -317,7 +306,6 @@ export function App() {
   const engineRef = useRef<VenueViewportEngine | null>(null);
   const acousticClientRef = useRef<AcousticSimulationClient | null>(null);
   const audioEngineRef = useRef<SpatialAudioEngine | null>(null);
-  const ticketingAdapterRef = useRef<MockLiveSeatMapAdapter | null>(null);
   const outcomeTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const uploadSeqRef = useRef<number>(0);
@@ -353,16 +341,6 @@ export function App() {
   const compareSeatB: Seat | null = compareSeatBId
     ? seatIndex.get(compareSeatBId) ?? null
     : null;
-
-  const activeEventMap = useMemo(() => {
-    const venueEvents = eventSnapshots.filter((ev) => ev.venueId === venue.id);
-    if (venueEvents.length === 0) return null;
-    return (
-      venueEvents.find((ev) => ev.eventId === activeEventId) ??
-      venueEvents[0] ??
-      null
-    );
-  }, [eventSnapshots, activeEventId, venue.id]);
 
   // Only expose seatAnalysis when it belongs to the active venue & seat with no error
   const validSeatAnalysis = useMemo(() => {
@@ -456,22 +434,19 @@ export function App() {
     window.history.replaceState(null, '', url.toString());
   }, [venue.id, venue.name, selectedSeatId, activePresetId]);
 
-  // Mount off-main-thread AcousticSimulationClient, SpatialAudioEngine, & Ticketing Adapter
+  // Mount off-main-thread AcousticSimulationClient & SpatialAudioEngine
   useEffect(() => {
     const client = new AcousticSimulationClient();
     const audio = new SpatialAudioEngine();
-    const ticketing = new MockLiveSeatMapAdapter();
 
     acousticClientRef.current = client;
     audioEngineRef.current = audio;
-    ticketingAdapterRef.current = ticketing;
 
     return () => {
       client.dispose();
       audio.dispose();
       acousticClientRef.current = null;
       audioEngineRef.current = null;
-      ticketingAdapterRef.current = null;
     };
   }, []);
 
@@ -544,7 +519,7 @@ export function App() {
     engineRef.current?.setGraphicsSettings(graphicsSettings);
   }, [graphicsSettings, engineReadyTick]);
 
-  // Push seat color mode, crowd occupancy, FOV, compare seats, and ticketing map to 3D engine
+  // Push seat color mode, crowd occupancy, FOV, compare seats, and search highlights to 3D engine
   useEffect(() => {
     engineRef.current?.setSeatColorMode(seatColorMode);
   }, [seatColorMode, engineReadyTick]);
@@ -564,10 +539,6 @@ export function App() {
   useEffect(() => {
     engineRef.current?.setHighlightedSeats(highlightedSeatIds);
   }, [highlightedSeatIds, engineReadyTick]);
-
-  useEffect(() => {
-    engineRef.current?.setTicketingMap(activeEventMap);
-  }, [activeEventMap, engineReadyTick]);
 
   useEffect(() => {
     engineRef.current?.setAcousticHeatmap(heatmap, heatmapMetric);
@@ -595,82 +566,6 @@ export function App() {
       visualRays: validSeatAnalysis?.visualRays ?? [],
     });
   }, [showRays, validSeatAnalysis, engineReadyTick]);
-
-  // Fetch event snapshots whenever venue changes
-  useEffect(() => {
-    const adapter = ticketingAdapterRef.current;
-    if (!adapter) return;
-    let cancelled = false;
-
-    adapter
-      .fetchEventSnapshots(venue.id)
-      .then((snapshots) => {
-        if (cancelled) return;
-        setEventSnapshots(snapshots);
-        setActiveEventId(snapshots[0]?.eventId ?? null);
-      })
-      .catch(() => {
-        if (cancelled) return;
-        setEventSnapshots([]);
-        setActiveEventId(null);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [venue.id]);
-
-  // Optional live seat availability feed subscription (gated to active venue's loaded event)
-  useEffect(() => {
-    const adapter = ticketingAdapterRef.current;
-    if (
-      !liveFeedActive ||
-      !adapter ||
-      !activeEventMap ||
-      activeEventMap.venueId !== venue.id
-    ) {
-      return;
-    }
-
-    let unsubscribe: (() => void) | null = null;
-    try {
-      unsubscribe = adapter.subscribeSeatUpdates(
-        venue.id,
-        activeEventMap.eventId,
-        (patch) => {
-          setEventSnapshots((prev) =>
-            prev.map((ev) => {
-              if (ev.eventId !== patch.eventId || ev.venueId !== venue.id) {
-                return ev;
-              }
-              const nextStates = { ...ev.seatStates };
-              for (const change of patch.changes) {
-                const existing = nextStates[change.seatId];
-                if (existing) {
-                  nextStates[change.seatId] = {
-                    ...existing,
-                    status: change.status,
-                  };
-                }
-              }
-              return {
-                ...ev,
-                updatedAtIso: patch.updatedAtIso,
-                seatStates: nextStates,
-              };
-            }),
-          );
-        },
-        { intervalMs: 3600 },
-      );
-    } catch {
-      return;
-    }
-
-    return () => {
-      unsubscribe?.();
-    };
-  }, [liveFeedActive, venue.id, activeEventMap?.eventId, activeEventMap?.venueId]);
 
   // Auto-run seat + multi-stem ray-traced binaural acoustic simulation
   useEffect(() => {
@@ -808,7 +703,7 @@ export function App() {
 
   // Compute venue-wide acoustic heatmap (deferred slightly when not actively viewing
   // the heatmap so initial active-seat metrics resolve immediately on startup, and
-  // never re-dispatched when toggling Hall / Tickets / Acoustics tabs)
+  // never re-dispatched when toggling Hall / Acoustics tabs)
   useEffect(() => {
     const client = acousticClientRef.current;
     if (!client) return;
@@ -943,8 +838,6 @@ export function App() {
     setVenue(nextVenue);
     setSelectedSeatId(nextVenue.defaultSeatId);
     setHoveredSeatId(null);
-    setEventSnapshots([]);
-    setActiveEventId(null);
     setCompareSeatAId(null);
     setCompareSeatBId(null);
     setCompareAnalysisA(null);
@@ -976,22 +869,6 @@ export function App() {
       setAcousticConfig((prev) => ({ ...prev, ...patch }));
     },
     [],
-  );
-
-  const handleSelectEvent = useCallback(
-    (eventId: string) => {
-      setActiveEventId(eventId);
-      const ev = eventSnapshots.find((item) => item.eventId === eventId);
-      if (!ev) return;
-      const matchingPreset = venue.acousticPresets.find(
-        (p) => p.id === ev.acousticPresetId,
-      );
-      if (matchingPreset) {
-        setActivePresetId(matchingPreset.id);
-        setAcousticConfig(buildConfigFromPreset(venue, matchingPreset));
-      }
-    },
-    [eventSnapshots, venue],
   );
 
   const handleCameraModeChange = useCallback((mode: CameraMode) => {
@@ -1229,10 +1106,6 @@ export function App() {
   );
 
   // Compare & Panel Handlers (memoized so SeatMap2D & AcousticInspector skip playback re-renders)
-  const handleToggleLiveFeed = useCallback(() => {
-    setLiveFeedActive((prev) => !prev);
-  }, []);
-
   const handleSelectSeatFromMap = useCallback(
     (seatId: string) => {
       const activeMatches = searchMatchesRef.current;
@@ -1383,7 +1256,7 @@ export function App() {
     () => ({
       venue,
       availableVenues,
-      eventMap: activeEventMap,
+      eventMap: null,
       heatmap,
       availableTracks: PUBLIC_DOMAIN_SPATIAL_TRACKS.map((t) => ({
         id: t.id,
@@ -1391,7 +1264,7 @@ export function App() {
         composer: t.composer,
       })),
     }),
-    [venue, availableVenues, activeEventMap, heatmap],
+    [venue, availableVenues, heatmap],
   );
 
   const handleExecuteIntent = useCallback(
@@ -1562,10 +1435,6 @@ export function App() {
     ],
   );
 
-  const selectedTicketingState = selectedSeatId
-    ? activeEventMap?.seatStates[selectedSeatId] ?? null
-    : null;
-
   return (
     <div
       className="app-root"
@@ -1589,7 +1458,7 @@ export function App() {
       <div className="hud-layer">
         {/* Top Architectural Command Bar */}
         <header className="top-bar hud-surface hud-interactive">
-          {/* Left: Venue & Event Feed */}
+          {/* Left: Venue Selector */}
           <div className="top-bar-group">
             <div className="brand-mark">
               <Building2 size={15} strokeWidth={1.85} />
@@ -1615,28 +1484,6 @@ export function App() {
                 className="hud-select-chevron"
               />
             </div>
-
-            {eventSnapshots.length > 0 && (
-              <div className="hud-select-wrap">
-                <select
-                  className="hud-select hud-select--compact"
-                  value={activeEventMap?.eventId ?? ''}
-                  onChange={(e) => handleSelectEvent(e.target.value)}
-                  aria-label="Select event feed"
-                >
-                  {eventSnapshots.map((ev) => (
-                    <option key={ev.eventId} value={ev.eventId}>
-                      {ev.title}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown
-                  size={13}
-                  strokeWidth={1.75}
-                  className="hud-select-chevron"
-                />
-              </div>
-            )}
           </div>
 
           {/* Center: Camera Mode, FOV, Seat Coloring & Metric */}
@@ -1684,7 +1531,6 @@ export function App() {
               {(
                 [
                   { id: 'architectural', label: 'Hall' },
-                  { id: 'availability', label: 'Tickets' },
                   { id: 'acoustic-heatmap', label: 'Acoustics' },
                 ] as ReadonlyArray<{ id: SeatColorMode; label: string }>
               ).map((item) => (
@@ -1745,38 +1591,19 @@ export function App() {
 
             <button
               type="button"
-              className={`hud-btn ${
-                crowdMode === 'full'
-                  ? 'is-active'
-                  : crowdMode === 'tickets'
-                    ? 'hud-btn--cyan is-active'
-                    : ''
-              }`}
+              className={`hud-btn ${crowdMode === 'full' ? 'is-active' : ''}`}
               onClick={() =>
-                setCrowdMode((prev) =>
-                  prev === 'full'
-                    ? 'tickets'
-                    : prev === 'tickets'
-                      ? 'empty'
-                      : 'full',
-                )
+                setCrowdMode((prev) => (prev === 'full' ? 'empty' : 'full'))
               }
-              aria-label={`Seated crowd: ${crowdMode}`}
+              aria-pressed={crowdMode === 'full'}
+              aria-label={`Seated crowd: ${crowdMode === 'full' ? 'full house' : 'empty hall'}`}
               title={`Seated audience: ${
-                crowdMode === 'full'
-                  ? 'Full house (~92%)'
-                  : crowdMode === 'tickets'
-                    ? 'Sold & held tickets'
-                    : 'Empty hall'
-              } — click to cycle`}
+                crowdMode === 'full' ? 'Full house (~92%)' : 'Empty hall'
+              } — click to toggle`}
             >
               <Users size={13} strokeWidth={1.75} />
               <span className="btn-label-hide-md">
-                {crowdMode === 'full'
-                  ? 'Crowd'
-                  : crowdMode === 'tickets'
-                    ? 'Ticketed'
-                    : 'Empty'}
+                {crowdMode === 'full' ? 'Crowd' : 'Empty'}
               </span>
             </button>
 
@@ -1948,10 +1775,7 @@ export function App() {
             highlightedSeatIds={highlightedSeatIds}
             seatColorMode={seatColorMode}
             heatmapMetric={heatmapMetric}
-            ticketingMap={activeEventMap}
             heatmap={heatmap}
-            liveFeedActive={liveFeedActive}
-            onToggleLiveFeed={handleToggleLiveFeed}
             onSelectSeat={handleSelectSeatFromMap}
             onHoverSeat={setHoveredSeatId}
             collapsed={leftCollapsed}
@@ -1964,8 +1788,6 @@ export function App() {
             analysis={validSeatAnalysis}
             isSimulating={isSimulatingSeat}
             simulationError={simulationError}
-            ticketingState={selectedTicketingState}
-            currency={activeEventMap?.currency ?? 'SGD'}
             compareSeatA={compareSeatA}
             compareSeatB={compareSeatB}
             compareAnalysisA={compareAnalysisA}

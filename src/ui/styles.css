@@ -254,10 +254,6 @@ button:disabled {
   text-overflow: ellipsis;
 }
 
-.hud-select--compact {
-  max-width: 152px;
-}
-
 .hud-select--metric {
   max-width: 92px;
   height: 26px;
@@ -897,56 +893,6 @@ button:disabled {
   );
 }
 
-.live-pulse-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 999px;
-  border: 1px solid var(--border-hairline);
-  background: var(--surface-control);
-  color: var(--text-secondary);
-  font-size: 10.5px;
-  font-weight: 500;
-  transition: border-color var(--transition-fast), color var(--transition-fast),
-    background var(--transition-fast);
-}
-
-.live-pulse-btn:hover {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-}
-
-.live-pulse-btn.is-live {
-  border-color: rgba(45, 212, 160, 0.5);
-  background: rgba(45, 212, 160, 0.12);
-  color: var(--accent-emerald);
-}
-
-.pulse-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-.live-pulse-btn.is-live .pulse-dot {
-  animation: pulse-beacon 1.6s ease-in-out infinite;
-}
-
-@keyframes pulse-beacon {
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.35;
-    transform: scale(0.8);
-  }
-}
-
 /* ============================================================================
    Right Panel: Acoustic Inspector
    ============================================================================ */
@@ -1036,12 +982,6 @@ button:disabled {
   color: var(--accent-rose);
 }
 
-.badge--muted {
-  background: rgba(148, 163, 184, 0.12);
-  border-color: rgba(148, 163, 184, 0.28);
-  color: #94a3b8;
-}
-
 .badge--danger {
   background: rgba(248, 113, 113, 0.14);
   border-color: rgba(248, 113, 113, 0.38);
@@ -1076,31 +1016,6 @@ button:disabled {
   font-size: 12px;
   font-weight: 500;
   color: var(--text-primary);
-}
-
-.ticket-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 8px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-hairline);
-}
-
-.ticket-price {
-  font-family: var(--font-mono);
-  font-variant-numeric: tabular-nums;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.ticket-cat {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  color: var(--text-muted);
-  margin-left: 6px;
 }
 
 .overhang-warning {

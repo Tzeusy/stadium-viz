@@ -1268,6 +1268,8 @@ describe('Natural-language seat & hall query parser (Esplanade + venue-agnostic)
         expect(res.type).toBe('help');
         if (res.type === 'help') {
           expect(res.guidance).toContain(syntheticArena.name);
+          expect(res.guidance).toContain('sightlines');
+          expect(res.guidance).not.toContain('cheapest available');
           expect(res.examples.length).toBeGreaterThanOrEqual(5);
         }
       }
