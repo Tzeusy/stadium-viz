@@ -18,7 +18,7 @@ import {
 import { createEsplanadeConcertHall } from '../../src/venues/esplanadeConcertHall';
 import { createSingaporeIndoorStadium } from '../../src/venues/singaporeIndoorStadium';
 import { createSingaporeNationalStadium } from '../../src/venues/singaporeNationalStadium';
-import { listVenues } from '../../src/venues/registry';
+import { getVenueById, listVenues } from '../../src/venues/registry';
 import type {
   Seat,
   VenueDefinition,
@@ -1599,6 +1599,49 @@ describe('Natural-language seat & hall query parser (Esplanade + venue-agnostic)
       // Bare generic nouns ("theatre", "theater") do not hijack venue or preset switching
       expect(parseNaturalLanguageQuery('theatre', ctx).type).toBe('unknown');
       expect(parseNaturalLanguageQuery('theater', ctx).type).toBe('unknown');
+
+      // Authentic theatre-specific seats, pit rows, and named balcony tiers resolve cleanly
+      const vt = getVenueById('victoria-theatre')!;
+      const vtPitRes = parseNaturalLanguageQuery('PA11', {
+        venue: vt,
+        availableVenues: realVenues,
+      });
+      expect(vtPitRes.type).toBe('select-seat');
+      if (vtPitRes.type === 'select-seat') {
+        expect(vtPitRes.seat.id).toBe('ST-PA-11');
+      }
+
+      const star = getVenueById('the-star-theatre')!;
+      const starAa = parseNaturalLanguageQuery('ST-AA-20', {
+        venue: star,
+        availableVenues: realVenues,
+      });
+      expect(starAa.type).toBe('select-seat');
+      if (starAa.type === 'select-seat') {
+        expect(starAa.seat.id).toBe('ST-AA-20');
+      }
+      const starBox = findSeatMatches('BX-A', star);
+      expect(starBox.length).toBe(12);
+
+      const cap = getVenueById('capitol-theatre')!;
+      const capDc = parseNaturalLanguageQuery('Dress Circle Row B Seat 10', {
+        venue: cap,
+        availableVenues: realVenues,
+      });
+      expect(capDc.type).toBe('select-seat');
+      if (capDc.type === 'select-seat') {
+        expect(capDc.seat.tierId).toBe('dress-circle');
+      }
+
+      const et = getVenueById('esplanade-theatre')!;
+      const etFoyer = parseNaturalLanguageQuery('Foyer Stalls Row O Seat 10', {
+        venue: et,
+        availableVenues: realVenues,
+      });
+      expect(etFoyer.type).toBe('select-seat');
+      if (etFoyer.type === 'select-seat') {
+        expect(etFoyer.seat.tierId).toBe('foyer-stalls');
+      }
     });
   });
 });

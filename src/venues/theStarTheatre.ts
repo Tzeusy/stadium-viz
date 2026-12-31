@@ -16,8 +16,10 @@ import type {
   VenueTierMeta,
 } from './types';
 import {
+  balconyFrontZAtX,
   checkOverhangAgainstBalconies,
   computeBalconyDeckY,
+  computeSideGalleryDeckY,
   deepFreeze,
   makeMultiBlockRowPositions,
   normalizeVec3,
@@ -29,18 +31,20 @@ import {
 
 const DIMENSIONS: VenueDimensions = deepFreeze({
   widthM: 58.0,
-  minZM: -18.0,
-  maxZM: 52.0,
-  ceilingHeightM: 29.5,
-  hallVolumeM3: 96000,
+  minZM: -16.0,
+  maxZM: 45.0,
+  ceilingHeightM: 32.5,
+  hallVolumeM3: 56000,
   reverbChamberVolumeM3: 0,
 });
 
-const STAGE_FOCUS: Vec3 = deepFreeze({ x: 0, y: 2.8, z: -7.5 });
+const HALF_W = DIMENSIONS.widthM / 2;
+
+const STAGE_FOCUS: Vec3 = deepFreeze({ x: 0, y: 2.8, z: -6.5 });
 
 const STAGE: StageSpec = deepFreeze({
   widthM: 26.0,
-  depthM: 14.0,
+  depthM: 12.5,
   heightM: 1.4,
   frontEdgeZ: -2.0,
   focusPoint: STAGE_FOCUS,
@@ -48,7 +52,7 @@ const STAGE: StageSpec = deepFreeze({
     {
       id: 'star-orch-l',
       label: 'Symphonic Strings Left',
-      position: { x: -5.5, y: 2.35, z: -6.2 },
+      position: { x: -5.5, y: 2.35, z: -6.0 },
       direction: normalizeVec3({ x: 0.22, y: 0.16, z: 0.96 }),
       directivityExponent: 0.6,
       weight: 0.33,
@@ -57,7 +61,7 @@ const STAGE: StageSpec = deepFreeze({
     {
       id: 'star-orch-c',
       label: 'Center Stage Ensemble',
-      position: { x: 0.0, y: 2.5, z: -8.2 },
+      position: { x: 0.0, y: 2.5, z: -7.8 },
       direction: normalizeVec3({ x: 0.0, y: 0.16, z: 0.987 }),
       directivityExponent: 0.7,
       weight: 0.34,
@@ -66,7 +70,7 @@ const STAGE: StageSpec = deepFreeze({
     {
       id: 'star-orch-r',
       label: 'Cellos & Brass Right',
-      position: { x: 5.5, y: 2.35, z: -6.2 },
+      position: { x: 5.5, y: 2.35, z: -6.0 },
       direction: normalizeVec3({ x: -0.22, y: 0.16, z: 0.96 }),
       directivityExponent: 0.6,
       weight: 0.33,
@@ -77,7 +81,7 @@ const STAGE: StageSpec = deepFreeze({
     {
       id: 'star-solo-c',
       label: 'Center Stage Vocalist / Soloist',
-      position: { x: 0.0, y: 2.5, z: -5.5 },
+      position: { x: 0.0, y: 2.5, z: -5.2 },
       direction: normalizeVec3({ x: 0.0, y: 0.18, z: 0.983 }),
       directivityExponent: 0.55,
       weight: 1.0,
@@ -124,38 +128,50 @@ const STAGE: StageSpec = deepFreeze({
   ],
 });
 
-/** Sweeping two-level rear cantilevered horseshoe balconies (Circle 1 & Circle 2). */
+/**
+ * Sweeping curved two-level cantilevered horseshoe balconies:
+ * - Circle 1 includes flanking Stage Wing Boxes (Box A–D) on side gallery wings
+ *   plus 7 curved horseshoe sections (G, H, J, K, L, M, N).
+ * - Circle 2 is a steep curved upper horseshoe (sections P–V) keeping the back
+ *   row within 56.5 m of stage focus with positive ISO C-values throughout.
+ */
 const BALCONIES: readonly BalconySpec[] = deepFreeze([
   {
     tierId: 'circle-1',
-    frontZ: 20.5,
-    rearZ: 44.5,
-    frontY: 6.4,
-    rearY: 14.8,
-    soffitFrontY: 5.95,
-    soffitRearY: 11.95,
-    hasSideGalleries: false,
-    sideInnerX: 28.4,
-    sideOuterX: 28.4,
-    sideStartZ: 20.5,
-    sideEndZ: 20.5,
-    sideFrontY: 6.4,
-    sideRearY: 6.4,
-    sideSoffitY: 5.95,
+    frontZ: 17.5,
+    rearZ: 36.5,
+    frontY: 6.2,
+    rearY: 15.6,
+    soffitFrontY: 5.75,
+    soffitRearY: 12.6,
+    frontCurveDepthM: 4.0,
+    parapetHeightM: 0.46,
+    sideParapetHeightM: 0.4,
+    hasSideGalleries: true,
+    sideInnerX: 23.2,
+    sideOuterX: 28.2,
+    sideStartZ: 2.0,
+    sideEndZ: 15.0,
+    sideFrontY: 6.2,
+    sideRearY: 10.2,
+    sideSoffitY: 5.75,
   },
   {
     tierId: 'circle-2',
-    frontZ: 30.0,
-    rearZ: 50.8,
+    frontZ: 27.2,
+    rearZ: 43.2,
     frontY: 16.4,
-    rearY: 24.4,
+    rearY: 28.6,
     soffitFrontY: 15.9,
-    soffitRearY: 21.5,
+    soffitRearY: 25.0,
+    frontCurveDepthM: 4.2,
+    parapetHeightM: 0.46,
+    sideParapetHeightM: 0.4,
     hasSideGalleries: false,
-    sideInnerX: 28.4,
-    sideOuterX: 28.4,
-    sideStartZ: 30.0,
-    sideEndZ: 30.0,
+    sideInnerX: 28.2,
+    sideOuterX: 28.2,
+    sideStartZ: 27.2,
+    sideEndZ: 27.2,
     sideFrontY: 16.4,
     sideRearY: 16.4,
     sideSoffitY: 15.9,
@@ -163,16 +179,17 @@ const BALCONIES: readonly BalconySpec[] = deepFreeze([
 ]);
 
 const ARCHITECTURE_PROFILE: VenueArchitectureProfile = deepFreeze({
-  wallTreatment: 'acoustic-baffles',
+  wallTreatment: 'sculpted-theatre',
   stageShape: 'proscenium',
   rearStageFeature: 'led-wall',
+  prosceniumHeightM: 12.5,
   palette: {
-    shellHex: '#141318',
-    woodPrimaryHex: '#7a5438',
-    woodAccentHex: '#3d2c24',
-    seatFabricHex: '#7d1d2d',
-    metalRailHex: '#c9a870',
-    stageFloorHex: '#28242a',
+    shellHex: '#151216',
+    woodPrimaryHex: '#8a5b3a',
+    woodAccentHex: '#462d20',
+    seatFabricHex: '#821c2d',
+    metalRailHex: '#d4ae6a',
+    stageFloorHex: '#282226',
   },
 });
 
@@ -183,15 +200,15 @@ const SURFACE_MATERIALS: VenueSurfaceMaterials = deepFreeze({
     scattering: 0.22,
   },
   walls: {
-    absorption: [0.13, 0.14, 0.15, 0.16, 0.17, 0.18],
+    absorption: [0.1, 0.11, 0.12, 0.12, 0.13, 0.15],
     scattering: 0.48,
   },
   ceiling: {
-    absorption: [0.1, 0.11, 0.12, 0.13, 0.14, 0.15],
+    absorption: [0.08, 0.09, 0.09, 0.1, 0.11, 0.12],
     scattering: 0.36,
   },
   floor: {
-    absorption: [0.42, 0.52, 0.62, 0.66, 0.68, 0.66],
+    absorption: [0.36, 0.44, 0.52, 0.56, 0.58, 0.56],
     scattering: 0.66,
   },
   balcony: {
@@ -251,25 +268,43 @@ const ACOUSTIC_PRESETS: readonly AcousticPreset[] = deepFreeze([
   },
 ]);
 
-type FiveBlock = 'FL' | 'L' | 'C' | 'R' | 'FR';
+type StallsSectionCode = 'A' | 'B' | 'C' | 'D' | 'E' | 'F';
+type C1SectionCode = 'G' | 'H' | 'J' | 'K' | 'L' | 'M' | 'N';
+type C2SectionCode = 'P' | 'Q' | 'R' | 'S' | 'T' | 'U' | 'V';
+type StarSectionCode = StallsSectionCode | C1SectionCode | C2SectionCode | 'BX';
 
-function blockLabel(prefix: string, block: FiveBlock): string {
-  switch (block) {
-    case 'FL':
-      return `${prefix} Far Left`;
-    case 'L':
-      return `${prefix} Left`;
-    case 'C':
-      return `${prefix} Center`;
-    case 'R':
-      return `${prefix} Right`;
-    case 'FR':
-      return `${prefix} Far Right`;
-  }
-}
+const STALLS_SECTION_LABELS: Readonly<Record<StallsSectionCode, string>> = {
+  A: 'Stalls Section A (Front Left)',
+  B: 'Stalls Section B (Front Center)',
+  C: 'Stalls Section C (Front Right)',
+  D: 'Stalls Section D (Rear Left)',
+  E: 'Stalls Section E (Rear Center)',
+  F: 'Stalls Section F (Rear Right)',
+};
+
+const C1_SECTION_LABELS: Readonly<Record<C1SectionCode, string>> = {
+  G: 'Circle 1 Section G (Far Left)',
+  H: 'Circle 1 Section H (Left)',
+  J: 'Circle 1 Section J (Inner Left)',
+  K: 'Circle 1 Section K (Center)',
+  L: 'Circle 1 Section L (Inner Right)',
+  M: 'Circle 1 Section M (Right)',
+  N: 'Circle 1 Section N (Far Right)',
+};
+
+const C2_SECTION_LABELS: Readonly<Record<C2SectionCode, string>> = {
+  P: 'Circle 2 Section P (Far Left)',
+  Q: 'Circle 2 Section Q (Left)',
+  R: 'Circle 2 Section R (Inner Left)',
+  S: 'Circle 2 Section S (Center)',
+  T: 'Circle 2 Section T (Inner Right)',
+  U: 'Circle 2 Section U (Right)',
+  V: 'Circle 2 Section V (Far Right)',
+};
 
 function buildSightline(
   tierId: VenueTierId,
+  isWingBox: boolean,
   pos: Vec3,
   eye: Vec3,
 ): { sightline: SeatSightline; yawRad: number; pitchRad: number } {
@@ -297,23 +332,27 @@ function buildSightline(
     upperBalconies,
     pos,
     eye.y,
-    DIMENSIONS.widthM / 2,
+    HALF_W,
   );
 
   let quality: SightlineQuality;
   let note: string;
 
-  if (underOverhang) {
-    quality = 'under-balcony';
-    note = `Under cantilevered upper balcony (${clearanceM?.toFixed(2)} m above eye height); focused line-array presence with shaded upper hall volume.`;
-  } else if (horizontalAngleDeg > 34) {
+  if (isWingBox) {
     quality = 'side-angle';
     note =
-      'Outer horseshoe wing perspective angled cleanly toward proscenium stage and IMAG screens.';
+      'Private Stage Wing Box flanking the proscenium on Circle 1 with close angled concert sightlines and direct outfill coverage.';
+  } else if (underOverhang) {
+    quality = 'under-balcony';
+    note = `Under cantilevered curved balcony (${clearanceM?.toFixed(2)} m above eye height); focused line-array presence with shaded upper hall volume.`;
+  } else if (horizontalAngleDeg > 36) {
+    quality = 'side-angle';
+    note =
+      'Outer horseshoe wing perspective angled cleanly toward the proscenium stage and IMAG LED screens.';
   } else if (tierId === 'circle-1' || tierId === 'circle-2') {
     quality = 'elevated';
     note =
-      'Elevated sweeping horseshoe balcony with unobstructed view of full stage production (<= 58 m max throw).';
+      'Elevated sweeping curved horseshoe balcony with unobstructed view of full stage production (<= 56.5 m max throw).';
   } else {
     quality = 'unobstructed';
     note =
@@ -338,22 +377,30 @@ function buildSightline(
 function classifyPriceCategory(
   tierId: VenueTierId,
   rowIndex: number,
-  block: FiveBlock,
+  sectionCode: StarSectionCode,
   underOverhang: boolean,
 ): PriceCategory {
-  const isInner = block === 'C' || block === 'L' || block === 'R';
+  if (sectionCode === 'BX') return 'CAT1';
   if (tierId === 'stalls') {
-    if (rowIndex <= 11 && isInner) return 'CAT1';
-    if (!underOverhang && isInner) return 'CAT2';
-    return block === 'C' ? 'CAT2' : 'CAT3';
+    const isCenter = sectionCode === 'B' || sectionCode === 'E';
+    if (sectionCode === 'B' && rowIndex <= 13) return 'CAT1';
+    if ((sectionCode === 'A' || sectionCode === 'C') && rowIndex <= 10) {
+      return 'CAT1';
+    }
+    if (!underOverhang && isCenter) return 'CAT2';
+    return isCenter ? 'CAT2' : 'CAT3';
   }
   if (tierId === 'circle-1') {
-    if (rowIndex <= 5 && block === 'C') return 'CAT1';
+    const isInner =
+      sectionCode === 'J' || sectionCode === 'K' || sectionCode === 'L';
+    if (rowIndex <= 5 && sectionCode === 'K') return 'CAT1';
     if (rowIndex <= 10 && isInner) return 'CAT2';
     if (!underOverhang) return 'CAT3';
     return 'CAT4';
   }
-  if (rowIndex <= 4 && isInner) return 'CAT3';
+  const isInnerC2 =
+    sectionCode === 'R' || sectionCode === 'S' || sectionCode === 'T';
+  if (rowIndex <= 4 && isInnerC2) return 'CAT3';
   if (rowIndex <= 11) return 'CAT4';
   return 'CAT5';
 }
@@ -361,11 +408,13 @@ function classifyPriceCategory(
 function classifyAcousticZone(
   tierId: VenueTierId,
   rowIndex: number,
+  isWingBox: boolean,
   underOverhang: boolean,
 ): AcousticZone {
+  if (isWingBox) return 'circle1-wing-box';
   if (tierId === 'stalls') {
     if (underOverhang) return 'stalls-under-circle1';
-    return rowIndex < 10 ? 'stalls-vip-front' : 'stalls-mid';
+    return rowIndex < 14 ? 'stalls-vip-front' : 'stalls-mid';
   }
   if (tierId === 'circle-1') {
     return underOverhang ? 'circle1-under-circle2' : 'circle1-front';
@@ -375,7 +424,8 @@ function classifyAcousticZone(
 
 /**
  * The Star Theatre at The Star Performing Arts Centre, Singapore
- * (exact 1:1 published capacity: 1,903 Stalls + 1,812 Circle 1 + 1,427 Circle 2 = 5,142 seats).
+ * (exact 1:1 published capacity: 1,903 Stalls [Sections A–F] + 1,812 Circle 1
+ * [Box A–D & Sections G–N] + 1,427 Circle 2 [Sections P–V] = 5,142 seats).
  */
 export function createTheStarTheatre(): VenueDefinition {
   const seats: Seat[] = [];
@@ -386,12 +436,13 @@ export function createTheStarTheatre(): VenueDefinition {
     tierId: VenueTierId;
     sectionId: string;
     sectionLabel: string;
+    sectionCode: StarSectionCode;
     row: string;
     rowIndex: number;
-    block: FiveBlock;
     number: number;
     label: string;
     pos: Vec3;
+    isWingBox: boolean;
   }): void => {
     const pos: Vec3 = {
       x: round3(params.pos.x),
@@ -405,6 +456,7 @@ export function createTheStarTheatre(): VenueDefinition {
     };
     const { sightline, yawRad, pitchRad } = buildSightline(
       params.tierId,
+      params.isWingBox,
       pos,
       eye,
     );
@@ -427,202 +479,295 @@ export function createTheStarTheatre(): VenueDefinition {
       priceCategory: classifyPriceCategory(
         params.tierId,
         params.rowIndex,
-        params.block,
+        params.sectionCode,
         sightline.underOverhang,
       ),
       acousticZone: classifyAcousticZone(
         params.tierId,
         params.rowIndex,
+        params.isWingBox,
         sightline.underOverhang,
       ),
     });
   };
 
-  // 1. STALLS (28 rows A–Z, AA, BB — exact 1,903 seats)
+  // 1. STALLS (27 rows: Front AA, BB, A–L [Sections A/B/C] + Rear M–Y [Sections D/E/F] = exact 1,903 seats)
   const stallsRowLabels = [
-    'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N',
-    'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'BB',
+    'AA', 'BB', 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L',
+    'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y',
   ];
-  const stallsCounts: ReadonlyArray<readonly [number, number, number, number, number]> = [
-    [8, 12, 16, 12, 8], // A (56)
-    [8, 12, 16, 12, 8], // B (56)
-    [8, 12, 16, 12, 8], // C (56)
-    [10, 13, 18, 13, 10], // D (64)
-    [10, 13, 18, 13, 10], // E (64)
-    [10, 13, 18, 13, 10], // F (64)
-    [11, 14, 20, 14, 11], // G (70)
-    [11, 14, 20, 14, 11], // H (70)
-    [11, 14, 20, 14, 11], // I (70)
-    [11, 14, 20, 14, 11], // J (70)
-    [12, 15, 22, 15, 12], // K (76)
-    [12, 15, 22, 15, 12], // L (76)
-    [12, 15, 22, 15, 12], // M (76)
-    [12, 15, 22, 15, 12], // N (76)
-    [12, 15, 22, 15, 12], // O (76)
-    [12, 15, 22, 15, 12], // P (76)
-    [12, 15, 22, 15, 12], // Q (76)
-    [12, 15, 22, 15, 12], // R (76)
-    [12, 15, 22, 15, 12], // S (76)
-    [12, 15, 22, 15, 12], // T (76)
-    [11, 14, 20, 14, 11], // U (70)
-    [11, 14, 20, 14, 11], // V (70)
-    [11, 14, 20, 14, 11], // W (70)
-    [11, 14, 20, 14, 11], // X (70)
-    [9, 13, 18, 13, 9], // Y (62)
-    [9, 13, 18, 13, 9], // Z (62)
-    [7, 11, 16, 11, 7], // AA (52)
-    [6, 10, 15, 10, 6], // BB (47)
+  const stallsCounts: ReadonlyArray<readonly [number, number, number]> = [
+    [18, 22, 18], // AA (58)
+    [18, 22, 18], // BB (58)
+    [20, 26, 20], // A (66)
+    [20, 26, 20], // B (66)
+    [20, 26, 20], // C (66)
+    [20, 26, 20], // D (66)
+    [22, 30, 22], // E (74)
+    [22, 30, 22], // F (74)
+    [22, 30, 22], // G (74)
+    [22, 30, 22], // H (74)
+    [22, 30, 22], // I (74)
+    [22, 30, 22], // J (74)
+    [22, 30, 22], // K (74)
+    [22, 30, 22], // L (74) -- front stalls subtotal = 972
+    [22, 30, 22], // M (74) -- rear stalls begin after cross-aisle
+    [22, 30, 22], // N (74)
+    [22, 30, 22], // O (74)
+    [22, 30, 22], // P (74)
+    [22, 30, 22], // Q (74)
+    [22, 30, 22], // R (74)
+    [22, 30, 22], // S (74)
+    [22, 30, 22], // T (74)
+    [22, 30, 22], // U (74)
+    [22, 30, 22], // V (74)
+    [20, 28, 20], // W (68)
+    [19, 26, 19], // X (64)
+    [17, 25, 17], // Y (59) -- rear stalls subtotal = 931; total = 1,903
   ];
 
   stallsCounts.forEach((counts, rowIndex) => {
     const row = stallsRowLabels[rowIndex]!;
-    const baseZ = 2.6 + rowIndex * 0.94;
-    const floorY = 0.095 * rowIndex + 0.0018 * rowIndex * rowIndex;
-    const entries = makeMultiBlockRowPositions<FiveBlock>(
-      [
-        { block: 'FL', count: counts[0] },
-        { block: 'L', count: counts[1] },
-        { block: 'C', count: counts[2] },
-        { block: 'R', count: counts[3] },
-        { block: 'FR', count: counts[4] },
-      ],
+    const isRearBlock = rowIndex >= 14;
+    const crossAisleOffset = isRearBlock ? 0.8 : 0;
+    const crossAisleLiftY = isRearBlock ? 0.16 : 0;
+    const baseZ = 2.0 + rowIndex * 0.88 + crossAisleOffset;
+    const floorY =
+      0.105 * rowIndex + 0.0014 * rowIndex * rowIndex + crossAisleLiftY;
+
+    const blocks: readonly { block: StallsSectionCode; count: number }[] =
+      isRearBlock
+        ? [
+            { block: 'D', count: counts[0] },
+            { block: 'E', count: counts[1] },
+            { block: 'F', count: counts[2] },
+          ]
+        : [
+            { block: 'A', count: counts[0] },
+            { block: 'B', count: counts[1] },
+            { block: 'C', count: counts[2] },
+          ];
+
+    const entries = makeMultiBlockRowPositions<StallsSectionCode>(
+      blocks,
       0.52,
-      0.95,
+      1.05,
     );
 
     for (const e of entries) {
-      const curveZ = -0.0022 * e.x * e.x;
+      const curveZ = -0.0032 * e.x * e.x;
       pushSeat({
         id: `ST-${row}-${padSeatNumber(e.seatNum)}`,
         tierId: 'stalls',
         sectionId: `ST-${e.block}`,
-        sectionLabel: blockLabel('Stalls', e.block),
+        sectionLabel: STALLS_SECTION_LABELS[e.block],
+        sectionCode: e.block,
         row,
         rowIndex,
-        block: e.block,
         number: e.seatNum,
-        label: `Stalls Row ${row} Seat ${e.seatNum}`,
+        label: `Stalls Section ${e.block} Row ${row} Seat ${e.seatNum}`,
         pos: { x: e.x, y: floorY, z: baseZ + curveZ },
+        isWingBox: false,
       });
     }
   });
 
-  // 2. CIRCLE 1 (24 rows A–X — exact 1,812 seats)
+  // 2. CIRCLE 1 (48 Stage Wing Box seats [Box A–D] + 1,764 curved horseshoe seats [Sections G–N] = exact 1,812 seats)
   const c1Balcony = BALCONIES[0]!;
-  const c1Counts: ReadonlyArray<readonly [number, number, number, number, number]> = [
-    [11, 15, 22, 15, 11], // A (74)
-    [11, 15, 22, 15, 11], // B (74)
-    [11, 15, 22, 15, 11], // C (74)
-    [11, 15, 22, 15, 11], // D (74)
-    [11, 15, 22, 15, 11], // E (74)
-    [12, 16, 24, 16, 12], // F (80)
-    [12, 16, 24, 16, 12], // G (80)
-    [12, 16, 24, 16, 12], // H (80)
-    [12, 16, 24, 16, 12], // I (80)
-    [12, 16, 24, 16, 12], // J (80)
-    [12, 16, 24, 16, 12], // K (80)
-    [12, 16, 24, 16, 12], // L (80)
-    [12, 16, 24, 16, 12], // M (80)
-    [12, 16, 24, 16, 12], // N (80)
-    [12, 16, 24, 16, 12], // O (80)
-    [12, 16, 24, 16, 12], // P (80)
-    [11, 15, 22, 15, 11], // Q (74)
-    [11, 15, 22, 15, 11], // R (74)
-    [11, 15, 22, 15, 11], // S (74)
-    [11, 15, 22, 15, 11], // T (74)
-    [11, 15, 22, 15, 11], // U (74)
-    [10, 14, 20, 14, 10], // V (68)
-    [10, 14, 20, 14, 10], // W (68)
-    [8, 12, 16, 12, 8], // X (56)
+
+  // 2a. Stage Wing Boxes A–D on Circle 1 side galleries (12 seats x 4 boxes = 48 seats)
+  const wingBoxes: ReadonlyArray<{
+    readonly sectionId: string;
+    readonly label: string;
+    readonly sign: -1 | 1;
+    readonly zStart: number;
+    readonly zEnd: number;
+  }> = [
+    {
+      sectionId: 'BX-A',
+      label: 'Box A (Left Front)',
+      sign: -1,
+      zStart: 2.8,
+      zEnd: 7.4,
+    },
+    {
+      sectionId: 'BX-B',
+      label: 'Box B (Right Front)',
+      sign: 1,
+      zStart: 2.8,
+      zEnd: 7.4,
+    },
+    {
+      sectionId: 'BX-C',
+      label: 'Box C (Left Rear)',
+      sign: -1,
+      zStart: 9.0,
+      zEnd: 13.6,
+    },
+    {
+      sectionId: 'BX-D',
+      label: 'Box D (Right Rear)',
+      sign: 1,
+      zStart: 9.0,
+      zEnd: 13.6,
+    },
+  ];
+
+  const wingAbsXA = c1Balcony.sideInnerX + 0.72;
+  const wingAbsXB = c1Balcony.sideInnerX + 1.72;
+  const wingDeckA = computeSideGalleryDeckY(c1Balcony, wingAbsXA);
+  const wingDeckB = computeSideGalleryDeckY(c1Balcony, wingAbsXB);
+
+  for (const wb of wingBoxes) {
+    const boxRows = [
+      {
+        row: 'A',
+        rowIndex: 0,
+        x: wb.sign * wingAbsXA,
+        y: wingDeckA,
+        count: 6,
+      },
+      {
+        row: 'B',
+        rowIndex: 1,
+        x: wb.sign * wingAbsXB,
+        y: wingDeckB,
+        count: 6,
+      },
+    ];
+
+    for (const r of boxRows) {
+      const stepZ = (wb.zEnd - wb.zStart) / (r.count - 1);
+      for (let i = 0; i < r.count; i += 1) {
+        const seatNum = i + 1;
+        const z = wb.zStart + i * stepZ;
+        pushSeat({
+          id: `${wb.sectionId}-${r.row}-${padSeatNumber(seatNum)}`,
+          tierId: 'circle-1',
+          sectionId: wb.sectionId,
+          sectionLabel: wb.label,
+          sectionCode: 'BX',
+          row: r.row,
+          rowIndex: r.rowIndex,
+          number: seatNum,
+          label: `${wb.label} Row ${r.row} Seat ${seatNum}`,
+          pos: { x: r.x, y: r.y, z },
+          isWingBox: true,
+        });
+      }
+    }
+  }
+
+  // 2b. Circle 1 Curved Horseshoe (21 rows A–U, 7 sections G, H, J, K, L, M, N = exact 1,764 seats)
+  const c1SectionOrder: readonly C1SectionCode[] = [
+    'G', 'H', 'J', 'K', 'L', 'M', 'N',
+  ];
+  const c1Counts: ReadonlyArray<
+    readonly [number, number, number, number, number, number, number]
+  > = [
+    [9, 11, 13, 18, 13, 11, 9], // A (84)
+    [9, 11, 13, 18, 13, 11, 9], // B (84)
+    [9, 11, 13, 18, 13, 11, 9], // C (84)
+    [9, 11, 13, 18, 13, 11, 9], // D (84)
+    [10, 11, 13, 18, 13, 11, 10], // E (86)
+    [10, 11, 13, 18, 13, 11, 10], // F (86)
+    [10, 11, 13, 18, 13, 11, 10], // G (86)
+    [10, 11, 13, 18, 13, 11, 10], // H (86)
+    [10, 11, 13, 18, 13, 11, 10], // I (86)
+    [10, 11, 13, 18, 13, 11, 10], // J (86)
+    [10, 11, 13, 18, 13, 11, 10], // K (86)
+    [10, 11, 13, 18, 13, 11, 10], // L (86)
+    [10, 11, 13, 18, 13, 11, 10], // M (86)
+    [10, 11, 13, 18, 13, 11, 10], // N (86)
+    [10, 11, 13, 18, 13, 11, 10], // O (86)
+    [10, 11, 13, 18, 13, 11, 10], // P (86)
+    [9, 11, 13, 18, 13, 11, 9], // Q (84)
+    [9, 11, 13, 18, 13, 11, 9], // R (84)
+    [9, 11, 13, 18, 13, 11, 9], // S (84)
+    [8, 10, 12, 16, 12, 10, 8], // T (76)
+    [7, 9, 10, 16, 10, 9, 7], // U (68) -- total = 1,764
   ];
 
   c1Counts.forEach((counts, rowIndex) => {
     const row = String.fromCharCode(65 + rowIndex);
-    const baseZ = 21.8 + rowIndex * 0.94;
-    const entries = makeMultiBlockRowPositions<FiveBlock>(
-      [
-        { block: 'FL', count: counts[0] },
-        { block: 'L', count: counts[1] },
-        { block: 'C', count: counts[2] },
-        { block: 'R', count: counts[3] },
-        { block: 'FR', count: counts[4] },
-      ],
+    const entries = makeMultiBlockRowPositions<C1SectionCode>(
+      c1SectionOrder.map((code, i) => ({ block: code, count: counts[i]! })),
       0.52,
-      0.95,
+      0.78,
     );
 
     for (const e of entries) {
-      const z = baseZ - 0.0018 * e.x * e.x;
-      const floorY = computeBalconyDeckY(c1Balcony, z);
+      const localFrontZ = balconyFrontZAtX(c1Balcony, e.x, HALF_W);
+      const z = localFrontZ + 0.78 + rowIndex * 0.86;
+      const floorY = computeBalconyDeckY(c1Balcony, z, e.x, HALF_W);
       pushSeat({
         id: `C1-${row}-${padSeatNumber(e.seatNum)}`,
         tierId: 'circle-1',
         sectionId: `C1-${e.block}`,
-        sectionLabel: blockLabel('Circle 1', e.block),
+        sectionLabel: C1_SECTION_LABELS[e.block],
+        sectionCode: e.block,
         row,
         rowIndex,
-        block: e.block,
         number: e.seatNum,
-        label: `Circle 1 Row ${row} Seat ${e.seatNum}`,
+        label: `Circle 1 Section ${e.block} Row ${row} Seat ${e.seatNum}`,
         pos: { x: e.x, y: floorY, z },
+        isWingBox: false,
       });
     }
   });
 
-  // 3. CIRCLE 2 (20 rows A–T — exact 1,427 seats)
+  // 3. CIRCLE 2 (18 rows A–R, 7 sections P, Q, R, S, T, U, V = exact 1,427 seats)
   const c2Balcony = BALCONIES[1]!;
-  const c2Counts: ReadonlyArray<readonly [number, number, number, number, number]> = [
-    [12, 15, 24, 15, 12], // A (78)
-    [12, 15, 24, 15, 12], // B (78)
-    [12, 15, 24, 15, 12], // C (78)
-    [12, 15, 24, 15, 12], // D (78)
-    [12, 15, 24, 15, 12], // E (78)
-    [12, 15, 24, 15, 12], // F (78)
-    [12, 15, 24, 15, 12], // G (78)
-    [12, 15, 24, 15, 12], // H (78)
-    [11, 14, 22, 14, 11], // I (72)
-    [11, 14, 22, 14, 11], // J (72)
-    [11, 14, 22, 14, 11], // K (72)
-    [11, 14, 22, 14, 11], // L (72)
-    [11, 14, 22, 14, 11], // M (72)
-    [11, 14, 22, 14, 11], // N (72)
-    [11, 14, 22, 14, 11], // O (72)
-    [9, 13, 20, 13, 9], // P (64)
-    [9, 13, 20, 13, 9], // Q (64)
-    [9, 13, 20, 13, 9], // R (64)
-    [8, 12, 18, 12, 8], // S (58)
-    [6, 11, 15, 11, 6], // T (49)
+  const c2SectionOrder: readonly C2SectionCode[] = [
+    'P', 'Q', 'R', 'S', 'T', 'U', 'V',
+  ];
+  const c2Counts: ReadonlyArray<
+    readonly [number, number, number, number, number, number, number]
+  > = [
+    [10, 11, 13, 16, 13, 11, 10], // A (84)
+    [10, 11, 13, 16, 13, 11, 10], // B (84)
+    [10, 11, 13, 16, 13, 11, 10], // C (84)
+    [10, 11, 13, 16, 13, 11, 10], // D (84)
+    [10, 11, 13, 16, 13, 11, 10], // E (84)
+    [10, 11, 13, 16, 13, 11, 10], // F (84)
+    [10, 11, 13, 16, 13, 11, 10], // G (84)
+    [10, 11, 13, 16, 13, 11, 10], // H (84)
+    [9, 11, 12, 16, 12, 11, 9], // I (80)
+    [9, 11, 12, 16, 12, 11, 9], // J (80)
+    [9, 11, 12, 16, 12, 11, 9], // K (80)
+    [9, 11, 12, 16, 12, 11, 9], // L (80)
+    [9, 11, 12, 16, 12, 11, 9], // M (80)
+    [9, 11, 12, 16, 12, 11, 9], // N (80)
+    [8, 10, 11, 16, 11, 10, 8], // O (74)
+    [8, 10, 11, 16, 11, 10, 8], // P (74)
+    [7, 9, 10, 14, 10, 9, 7], // Q (66)
+    [6, 8, 10, 13, 10, 8, 6], // R (61) -- total = 1,427
   ];
 
   c2Counts.forEach((counts, rowIndex) => {
     const row = String.fromCharCode(65 + rowIndex);
-    const baseZ = 31.4 + rowIndex * 0.96;
-    const entries = makeMultiBlockRowPositions<FiveBlock>(
-      [
-        { block: 'FL', count: counts[0] },
-        { block: 'L', count: counts[1] },
-        { block: 'C', count: counts[2] },
-        { block: 'R', count: counts[3] },
-        { block: 'FR', count: counts[4] },
-      ],
+    const entries = makeMultiBlockRowPositions<C2SectionCode>(
+      c2SectionOrder.map((code, i) => ({ block: code, count: counts[i]! })),
       0.52,
-      0.95,
+      0.78,
     );
 
     for (const e of entries) {
-      const z = baseZ - 0.0018 * e.x * e.x;
-      const floorY = computeBalconyDeckY(c2Balcony, z);
+      const localFrontZ = balconyFrontZAtX(c2Balcony, e.x, HALF_W);
+      const z = localFrontZ + 0.78 + rowIndex * 0.86;
+      const floorY = computeBalconyDeckY(c2Balcony, z, e.x, HALF_W);
       pushSeat({
         id: `C2-${row}-${padSeatNumber(e.seatNum)}`,
         tierId: 'circle-2',
         sectionId: `C2-${e.block}`,
-        sectionLabel: blockLabel('Circle 2', e.block),
+        sectionLabel: C2_SECTION_LABELS[e.block],
+        sectionCode: e.block,
         row,
         rowIndex,
-        block: e.block,
         number: e.seatNum,
-        label: `Circle 2 Row ${row} Seat ${e.seatNum}`,
+        label: `Circle 2 Section ${e.block} Row ${row} Seat ${e.seatNum}`,
         pos: { x: e.x, y: floorY, z },
+        isWingBox: false,
       });
     }
   });
@@ -637,7 +782,7 @@ export function createTheStarTheatre(): VenueDefinition {
       shortCode: 'ST',
       levelIndex: 0,
       description:
-        'Sweeping 5-block main auditorium floor with VIP front concert rows and rear seats beneath Circle 1.',
+        'Sweeping main auditorium floor organized into front Sections A–C (rows AA–L) and rear Sections D–F (rows M–Y).',
       seatCount: countByTier('stalls'),
     },
     {
@@ -646,7 +791,7 @@ export function createTheStarTheatre(): VenueDefinition {
       shortCode: 'C1',
       levelIndex: 1,
       description:
-        'First cantilevered horseshoe balcony balancing crisp L-Acoustics line-array projection with commanding stage sightlines.',
+        'First curved horseshoe balcony (Sections G–N) flanked by four private Stage Wing Boxes (Box A–D).',
       seatCount: countByTier('circle-1'),
     },
     {
@@ -655,7 +800,7 @@ export function createTheStarTheatre(): VenueDefinition {
       shortCode: 'C2',
       levelIndex: 2,
       description:
-        'Upper grand balcony with steep raking keeping even the back row within 58 m of the proscenium stage.',
+        'Steeply raked upper horseshoe balcony (Sections P–V) keeping even the back row within 56.5 m of the proscenium stage.',
       seatCount: countByTier('circle-2'),
     },
   ];
@@ -682,7 +827,7 @@ export function createTheStarTheatre(): VenueDefinition {
     balconies: BALCONIES,
     tiers,
     acousticPresets: ACOUSTIC_PRESETS,
-    defaultSeatId: 'ST-K-38',
+    defaultSeatId: 'ST-K-37',
     seats,
   };
 }

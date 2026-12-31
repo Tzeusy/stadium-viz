@@ -51,13 +51,23 @@ export interface VenueSurfaceMaterials {
   readonly banner: AcousticSurfaceMaterial;
 }
 
+export interface OrchestraPitSpec {
+  /** Depth of recessed orchestra pit immediately downstage of stage.frontEdgeZ (meters). */
+  readonly depthM: number;
+  /** Recessed pit floor height below y = 0 (typically negative, e.g. -1.4 m). */
+  readonly recessedY: number;
+  /** Optional pit width (defaults to stage.widthM). */
+  readonly widthM?: number;
+}
+
 export interface VenueArchitectureProfile {
   readonly wallTreatment:
     | 'timber-louvres'
     | 'concrete-bowl'
     | 'acoustic-baffles'
     | 'neoclassical-plaster'
-    | 'art-deco-fluted';
+    | 'art-deco-fluted'
+    | 'sculpted-theatre';
   readonly stageShape:
     | 'semi-circular'
     | 'rectangular'
@@ -70,6 +80,12 @@ export interface VenueArchitectureProfile {
     | 'proscenium-curtain'
     | 'open-bowl'
     | 'none';
+  /** Visual styling for suspended acoustic reflectors (defaults to 'timber-clouds'). */
+  readonly canopyStyle?: 'timber-clouds' | 'translucent-reflectors';
+  /** Optional clear proscenium opening height above stage.heightM (meters). */
+  readonly prosceniumHeightM?: number;
+  /** Optional sunken orchestra pit recess immediately in front of the stage apron. */
+  readonly orchestraPit?: OrchestraPitSpec;
   /** Optional relative/public URL to a custom Blender/Meshy .glb shell override. */
   readonly externalModelUrl?: string;
   readonly palette: {
@@ -142,6 +158,16 @@ export interface BalconySpec {
   readonly soffitFrontY: number;
   /** Underside soffit height at rearZ. */
   readonly soffitRearY: number;
+  /**
+   * Optional parabolic forward bow of the rear balcony front lip (meters):
+   * at x = ±outerX, the front lip curves toward the stage (-Z) by frontCurveDepthM,
+   * creating authentic horseshoe / fan-shaped balconies. Defaults to 0 (straight).
+   */
+  readonly frontCurveDepthM?: number;
+  /** Optional solid front parapet lip height above frontY (meters; defaults to 0.50 m). */
+  readonly parapetHeightM?: number;
+  /** Optional solid side-gallery parapet lip height above sideFrontY (meters; defaults to 0.42 m). */
+  readonly sideParapetHeightM?: number;
   /** When false, renders a rear-only balcony without left/right side gallery wings. Defaults to true. */
   readonly hasSideGalleries?: boolean;
   readonly sideInnerX: number;

@@ -16,6 +16,7 @@ import type {
   VenueTierMeta,
 } from './types';
 import {
+  balconyFrontZAtX,
   checkOverhangAgainstBalconies,
   computeBalconyDeckY,
   deepFreeze,
@@ -28,19 +29,21 @@ import {
 } from './venueBuilderUtils';
 
 const DIMENSIONS: VenueDimensions = deepFreeze({
-  widthM: 25.0,
-  minZM: -14.0,
-  maxZM: 29.0,
-  ceilingHeightM: 17.5,
-  hallVolumeM3: 15800,
+  widthM: 32.0,
+  minZM: -13.5,
+  maxZM: 25.5,
+  ceilingHeightM: 18.0,
+  hallVolumeM3: 12000,
   reverbChamberVolumeM3: 0,
 });
 
-const STAGE_FOCUS: Vec3 = deepFreeze({ x: 0, y: 2.2, z: -5.0 });
+const HALF_W = DIMENSIONS.widthM / 2;
+
+const STAGE_FOCUS: Vec3 = deepFreeze({ x: 0, y: 2.2, z: -4.8 });
 
 const STAGE: StageSpec = deepFreeze({
-  widthM: 15.6,
-  depthM: 11.5,
+  widthM: 16.0,
+  depthM: 11.0,
   heightM: 1.05,
   frontEdgeZ: -1.0,
   focusPoint: STAGE_FOCUS,
@@ -57,7 +60,7 @@ const STAGE: StageSpec = deepFreeze({
     {
       id: 'cap-ens-c',
       label: 'Center Stage Lead Performer',
-      position: { x: 0.0, y: 2.2, z: -5.0 },
+      position: { x: 0.0, y: 2.2, z: -4.8 },
       direction: normalizeVec3({ x: 0.0, y: 0.16, z: 0.987 }),
       directivityExponent: 0.7,
       weight: 0.34,
@@ -88,7 +91,7 @@ const STAGE: StageSpec = deepFreeze({
     {
       id: 'cap-pa-l',
       label: 'Art Deco Proscenium Line Array Left',
-      position: { x: -7.6, y: 7.4, z: -0.6 },
+      position: { x: -7.8, y: 7.4, z: -0.6 },
       direction: normalizeVec3({ x: 0.1, y: -0.22, z: 0.97 }),
       directivityExponent: 1.8,
       weight: 0.5,
@@ -97,7 +100,7 @@ const STAGE: StageSpec = deepFreeze({
     {
       id: 'cap-pa-r',
       label: 'Art Deco Proscenium Line Array Right',
-      position: { x: 7.6, y: 7.4, z: -0.6 },
+      position: { x: 7.8, y: 7.4, z: -0.6 },
       direction: normalizeVec3({ x: -0.1, y: -0.22, z: 0.97 }),
       directivityExponent: 1.8,
       weight: 0.5,
@@ -106,24 +109,27 @@ const STAGE: StageSpec = deepFreeze({
   ],
 });
 
-/** Single grand rear Art Deco Dress Circle balcony hovering over rear rotational stalls. */
+/** Single grand curved rear Art Deco Dress Circle balcony hovering over rear rotational stalls. */
 const BALCONIES: readonly BalconySpec[] = deepFreeze([
   {
-    tierId: 'circle',
-    frontZ: 16.0,
-    rearZ: 27.6,
-    frontY: 5.5,
-    rearY: 9.8,
-    soffitFrontY: 5.05,
-    soffitRearY: 7.9,
+    tierId: 'dress-circle',
+    frontZ: 14.5,
+    rearZ: 24.4,
+    frontY: 5.6,
+    rearY: 11.4,
+    soffitFrontY: 5.15,
+    soffitRearY: 9.3,
+    frontCurveDepthM: 2.0,
+    parapetHeightM: 0.46,
+    sideParapetHeightM: 0.42,
     hasSideGalleries: false,
-    sideInnerX: 12.1,
-    sideOuterX: 12.1,
-    sideStartZ: 16.0,
-    sideEndZ: 16.0,
-    sideFrontY: 5.5,
-    sideRearY: 5.5,
-    sideSoffitY: 5.05,
+    sideInnerX: 15.6,
+    sideOuterX: 15.6,
+    sideStartZ: 14.5,
+    sideEndZ: 14.5,
+    sideFrontY: 5.6,
+    sideRearY: 5.6,
+    sideSoffitY: 5.15,
   },
 ]);
 
@@ -131,6 +137,7 @@ const ARCHITECTURE_PROFILE: VenueArchitectureProfile = deepFreeze({
   wallTreatment: 'art-deco-fluted',
   stageShape: 'proscenium',
   rearStageFeature: 'proscenium-curtain',
+  prosceniumHeightM: 9.5,
   palette: {
     shellHex: '#171316',
     woodPrimaryHex: '#c8a66e',
@@ -148,15 +155,15 @@ const SURFACE_MATERIALS: VenueSurfaceMaterials = deepFreeze({
     scattering: 0.24,
   },
   walls: {
-    absorption: [0.12, 0.13, 0.13, 0.14, 0.15, 0.16],
+    absorption: [0.1, 0.11, 0.11, 0.11, 0.12, 0.13],
     scattering: 0.46,
   },
   ceiling: {
-    absorption: [0.09, 0.1, 0.1, 0.11, 0.12, 0.14],
+    absorption: [0.07, 0.08, 0.08, 0.09, 0.1, 0.11],
     scattering: 0.38,
   },
   floor: {
-    absorption: [0.4, 0.5, 0.58, 0.62, 0.64, 0.62],
+    absorption: [0.36, 0.44, 0.52, 0.55, 0.57, 0.55],
     scattering: 0.66,
   },
   balcony: {
@@ -236,12 +243,7 @@ function buildSightline(
 
   const { underOverhang, clearanceM } =
     tierId === 'stalls'
-      ? checkOverhangAgainstBalconies(
-          BALCONIES,
-          pos,
-          eye.y,
-          DIMENSIONS.widthM / 2,
-        )
+      ? checkOverhangAgainstBalconies(BALCONIES, pos, eye.y, HALF_W)
       : { underOverhang: false, clearanceM: null };
 
   let quality: SightlineQuality;
@@ -249,11 +251,11 @@ function buildSightline(
 
   if (underOverhang) {
     quality = 'under-balcony';
-    note = `Under Art Deco Circle overhang (${clearanceM?.toFixed(2)} m above eye height); shallow overhang preserves tight direct sound and proscenium framing.`;
-  } else if (tierId === 'circle') {
+    note = `Under curved Art Deco Dress Circle overhang (${clearanceM?.toFixed(2)} m above eye height); shallow overhang preserves tight direct sound and proscenium framing.`;
+  } else if (tierId === 'dress-circle') {
     quality = 'elevated';
     note =
-      'Elevated 1930s Art Deco Dress Circle beneath the gilded dome medallion with panoramic proscenium sightline.';
+      'Elevated curved 1930s Art Deco Dress Circle beneath the gilded sunburst dome medallion with panoramic proscenium sightline.';
   } else {
     quality = 'unobstructed';
     note =
@@ -283,12 +285,12 @@ function classifyPriceCategory(
 ): PriceCategory {
   if (tierId === 'stalls') {
     if (underOverhang) return isCenter ? 'CAT3' : 'CAT4';
-    if (rowIndex >= 2 && rowIndex <= 12 && isCenter) return 'CAT1';
+    if (rowIndex >= 2 && rowIndex <= 11 && isCenter) return 'CAT1';
     return 'CAT2';
   }
   if (rowIndex <= 2 && isCenter) return 'CAT1';
   if (rowIndex <= 5) return 'CAT2';
-  if (rowIndex <= 8) return 'CAT3';
+  if (rowIndex <= 7) return 'CAT3';
   return 'CAT4';
 }
 
@@ -298,15 +300,15 @@ function classifyAcousticZone(
   underOverhang: boolean,
 ): AcousticZone {
   if (tierId === 'stalls') {
-    if (underOverhang) return 'stalls-under-circle';
+    if (underOverhang) return 'stalls-under-dress-circle';
     return rowIndex < 6 ? 'stalls-front' : 'stalls-mid';
   }
-  return 'circle-dress-balcony';
+  return 'dress-circle-balcony';
 }
 
 /**
  * Capitol Theatre, Singapore (exact published full-theatre configuration:
- * 625 Stalls + 352 Circle = 977 seats).
+ * 625 Stalls [18 wide rows A–R] + 352 Dress Circle [10 wide rows A–J] = 977 seats).
  */
 export function createCapitolTheatre(): VenueDefinition {
   const seats: Seat[] = [];
@@ -369,33 +371,31 @@ export function createCapitolTheatre(): VenueDefinition {
     });
   };
 
-  // 1. STALLS (Rows A–T, 20 rows, exact 625 seats)
+  // 1. STALLS (18 wide, shallower rows A–R, up to 38 seats wide = exact 625 seats)
   const stallsLayout: Array<{ row: string; l: number; c: number; r: number }> = [
-    { row: 'A', l: 7, c: 14, r: 7 },
-    { row: 'B', l: 7, c: 14, r: 7 },
-    { row: 'C', l: 8, c: 16, r: 8 },
-    { row: 'D', l: 8, c: 16, r: 8 },
-    { row: 'E', l: 8, c: 16, r: 8 },
-    { row: 'F', l: 8, c: 16, r: 8 },
-    { row: 'G', l: 8, c: 16, r: 8 },
-    { row: 'H', l: 8, c: 16, r: 8 },
-    { row: 'I', l: 8, c: 16, r: 8 },
-    { row: 'J', l: 8, c: 16, r: 8 },
-    { row: 'K', l: 8, c: 16, r: 8 },
-    { row: 'L', l: 8, c: 16, r: 8 },
-    { row: 'M', l: 8, c: 16, r: 8 },
-    { row: 'N', l: 8, c: 16, r: 8 },
-    { row: 'O', l: 8, c: 16, r: 8 },
-    { row: 'P', l: 8, c: 16, r: 8 },
-    { row: 'Q', l: 8, c: 16, r: 8 },
-    { row: 'R', l: 8, c: 16, r: 8 },
-    { row: 'S', l: 7, c: 15, r: 7 },
-    { row: 'T', l: 7, c: 14, r: 7 },
+    { row: 'A', l: 8, c: 14, r: 8 }, // 30
+    { row: 'B', l: 8, c: 14, r: 8 }, // 30
+    { row: 'C', l: 9, c: 16, r: 9 }, // 34
+    { row: 'D', l: 9, c: 16, r: 9 }, // 34
+    { row: 'E', l: 10, c: 18, r: 10 }, // 38
+    { row: 'F', l: 10, c: 18, r: 10 }, // 38
+    { row: 'G', l: 10, c: 18, r: 10 }, // 38
+    { row: 'H', l: 10, c: 18, r: 10 }, // 38
+    { row: 'I', l: 10, c: 18, r: 10 }, // 38
+    { row: 'J', l: 10, c: 18, r: 10 }, // 38
+    { row: 'K', l: 10, c: 18, r: 10 }, // 38
+    { row: 'L', l: 10, c: 18, r: 10 }, // 38
+    { row: 'M', l: 10, c: 18, r: 10 }, // 38
+    { row: 'N', l: 9, c: 16, r: 9 }, // 34
+    { row: 'O', l: 9, c: 16, r: 9 }, // 34
+    { row: 'P', l: 9, c: 16, r: 9 }, // 34
+    { row: 'Q', l: 8, c: 12, r: 8 }, // 28
+    { row: 'R', l: 7, c: 11, r: 7 }, // 25 -- total = 625
   ];
 
   stallsLayout.forEach((spec, rowIndex) => {
-    const baseZ = 2.4 + rowIndex * 0.94;
-    const floorY = 0.065 * rowIndex + 0.0025 * rowIndex * rowIndex;
+    const baseZ = 2.2 + rowIndex * 0.92;
+    const floorY = 0.085 * rowIndex + 0.0022 * rowIndex * rowIndex;
     const entries = makeMultiBlockRowPositions(
       [
         { block: 'L' as const, count: spec.l },
@@ -407,7 +407,7 @@ export function createCapitolTheatre(): VenueDefinition {
     );
 
     for (const e of entries) {
-      const curveZ = -0.002 * e.x * e.x;
+      const curveZ = -0.0022 * e.x * e.x;
       const sectionLabel =
         e.block === 'L'
           ? 'Stalls Left'
@@ -429,52 +429,51 @@ export function createCapitolTheatre(): VenueDefinition {
     }
   });
 
-  // 2. CIRCLE (Rows A–K, 11 rear rows, exact 352 seats)
-  const circleBalcony = BALCONIES[0]!;
-  const circleLayout: Array<{ row: string; l: number; c: number; r: number }> = [
-    { row: 'A', l: 9, c: 16, r: 9 },
-    { row: 'B', l: 9, c: 16, r: 9 },
-    { row: 'C', l: 9, c: 16, r: 9 },
-    { row: 'D', l: 9, c: 16, r: 9 },
-    { row: 'E', l: 9, c: 16, r: 9 },
-    { row: 'F', l: 8, c: 16, r: 8 },
-    { row: 'G', l: 8, c: 16, r: 8 },
-    { row: 'H', l: 8, c: 16, r: 8 },
-    { row: 'I', l: 8, c: 16, r: 8 },
-    { row: 'J', l: 7, c: 14, r: 7 },
-    { row: 'K', l: 6, c: 14, r: 6 },
+  // 2. DRESS CIRCLE (10 wide curved rear rows A–J, up to 38 seats wide = exact 352 seats)
+  const dcBalcony = BALCONIES[0]!;
+  const dcLayout: Array<{ row: string; l: number; c: number; r: number }> = [
+    { row: 'A', l: 10, c: 18, r: 10 }, // 38
+    { row: 'B', l: 10, c: 18, r: 10 }, // 38
+    { row: 'C', l: 10, c: 18, r: 10 }, // 38
+    { row: 'D', l: 10, c: 18, r: 10 }, // 38
+    { row: 'E', l: 10, c: 18, r: 10 }, // 38
+    { row: 'F', l: 10, c: 18, r: 10 }, // 38
+    { row: 'G', l: 9, c: 16, r: 9 }, // 34
+    { row: 'H', l: 9, c: 16, r: 9 }, // 34
+    { row: 'I', l: 8, c: 14, r: 8 }, // 30
+    { row: 'J', l: 7, c: 12, r: 7 }, // 26 -- total = 352
   ];
 
-  circleLayout.forEach((spec, rowIndex) => {
-    const baseZ = 16.9 + rowIndex * 0.96;
+  dcLayout.forEach((spec, rowIndex) => {
     const entries = makeMultiBlockRowPositions(
       [
         { block: 'L' as const, count: spec.l },
         { block: 'C' as const, count: spec.c },
         { block: 'R' as const, count: spec.r },
       ],
-      0.55,
+      0.54,
       1.05,
     );
 
     for (const e of entries) {
-      const z = baseZ - 0.0016 * e.x * e.x;
-      const floorY = computeBalconyDeckY(circleBalcony, z);
+      const localFrontZ = balconyFrontZAtX(dcBalcony, e.x, HALF_W);
+      const z = localFrontZ + 0.78 + rowIndex * 0.96;
+      const floorY = computeBalconyDeckY(dcBalcony, z, e.x, HALF_W);
       const sectionLabel =
         e.block === 'L'
-          ? 'Circle Left'
+          ? 'Dress Circle Left'
           : e.block === 'C'
-            ? 'Circle Center'
-            : 'Circle Right';
+            ? 'Dress Circle Center'
+            : 'Dress Circle Right';
       pushSeat({
-        id: `CR-${spec.row}-${padSeatNumber(e.seatNum)}`,
-        tierId: 'circle',
-        sectionId: `CR-${e.block}`,
+        id: `DC-${spec.row}-${padSeatNumber(e.seatNum)}`,
+        tierId: 'dress-circle',
+        sectionId: `DC-${e.block}`,
         sectionLabel,
         row: spec.row,
         rowIndex,
         number: e.seatNum,
-        label: `Circle Row ${spec.row} Seat ${e.seatNum}`,
+        label: `Dress Circle Row ${spec.row} Seat ${e.seatNum}`,
         pos: { x: e.x, y: floorY, z },
         isCenter: e.block === 'C',
       });
@@ -491,17 +490,17 @@ export function createCapitolTheatre(): VenueDefinition {
       shortCode: 'ST',
       levelIndex: 0,
       description:
-        'Main rotational-floor auditorium stalls facing the restored 1930s Art Deco proscenium.',
+        'Wide 18-row rotational-floor auditorium stalls (A–R) facing the restored 1930s Art Deco proscenium.',
       seatCount: countByTier('stalls'),
     },
     {
-      id: 'circle',
-      name: 'Circle',
-      shortCode: 'CR',
+      id: 'dress-circle',
+      name: 'Dress Circle',
+      shortCode: 'DC',
       levelIndex: 1,
       description:
-        'Single grand Art Deco Dress Circle balcony positioned beneath the gilded ceiling dome.',
-      seatCount: countByTier('circle'),
+        'Single grand curved Art Deco Dress Circle balcony (rows A–J) positioned beneath the gilded ceiling dome.',
+      seatCount: countByTier('dress-circle'),
     },
   ];
 
@@ -512,7 +511,8 @@ export function createCapitolTheatre(): VenueDefinition {
     country: 'Singapore',
     enclosureType: 'enclosed-hall',
     architectureStyle: '1930s Art Deco Proscenium & Domed Heritage Theatre',
-    acousticsDesigner: 'Keys & Dowdeswell (1930) / Shimizu & Arup Restoration (2015)',
+    acousticsDesigner:
+      'Keys & Dowdeswell (1930) / Shimizu & Arup Restoration (2015)',
     officialUrl: 'https://capitolsingapore.com/capitol-theatre/',
     architecture: ARCHITECTURE_PROFILE,
     surfaceMaterials: SURFACE_MATERIALS,
@@ -527,7 +527,7 @@ export function createCapitolTheatre(): VenueDefinition {
     balconies: BALCONIES,
     tiers,
     acousticPresets: ACOUSTIC_PRESETS,
-    defaultSeatId: 'ST-I-16',
+    defaultSeatId: 'ST-I-19',
     seats,
   };
 }

@@ -257,16 +257,34 @@ describe('3D Engine CameraRig & Venue Riser Invariants', () => {
     expect(vchCircleBalcony).toBeDefined();
     expect(vchCircleBalcony!.children.length).toBe(5);
 
-    // 2. Capitol Theatre: Art Deco fluted walls + proscenium arch + velvet curtain backdrop
+    // 2. Capitol Theatre: Art Deco fluted walls + proscenium arch + velvet curtain backdrop + curved rear-only Dress Circle
     const cap = getVenueById('capitol-theatre')!;
     builder.buildVenue(cap, scene);
     expect(builder.root.getObjectByName('ProsceniumArchAssembly')).toBeDefined();
     expect(builder.root.getObjectByName('ProsceniumCurtainBackdrop')).toBeDefined();
+    const capBalcony = builder.root.getObjectByName('Balcony_dress-circle');
+    expect(capBalcony).toBeDefined();
+    expect(capBalcony!.children.length).toBe(5);
 
-    // 3. The Star Theatre (5,142 seats): proscenium arch + LED wall + high-density shadow caps
+    // 3. Esplanade Theatre and Sands Theatre MBS: recessed OrchestraPitAssembly;
+    // Victoria Theatre runs with raised pit lift for 614-seat layout (no open pit hole)
+    for (const pitVenueId of ['esplanade-theatre', 'sands-theatre-mbs']) {
+      const pv = getVenueById(pitVenueId)!;
+      builder.buildVenue(pv, scene);
+      expect(
+        builder.root.getObjectByName('OrchestraPitAssembly'),
+        `[${pitVenueId}] missing OrchestraPitAssembly`,
+      ).toBeDefined();
+    }
+    const vt = getVenueById('victoria-theatre')!;
+    builder.buildVenue(vt, scene);
+    expect(builder.root.getObjectByName('OrchestraPitAssembly')).toBeUndefined();
+
+    // 4. The Star Theatre (5,142 seats): sculpted theatre + proscenium arch + LED wall + high-density shadow caps
     const star = getVenueById('the-star-theatre')!;
     builder.buildVenue(star, scene);
     expect(builder.root.getObjectByName('ProsceniumArchAssembly')).toBeDefined();
+    expect(builder.root.getObjectByName('SculptedTheatreArchitecture')).toBeDefined();
     const seatsMesh = builder.root.getObjectByName('SeatsUpholstery') as
       | THREE.InstancedMesh
       | undefined;
@@ -285,5 +303,128 @@ describe('3D Engine CameraRig & Venue Riser Invariants', () => {
 
     builder.dispose();
     materialLib.dispose();
+  });
+
+  it('maintains zero 3D structural sightline blocks and solid physical floor/deck support underneath seats across all 9 venues', () => {
+    const materialLib = new ProceduralMaterialLibrary(2);
+    const builder = new VenueSceneBuilder(materialLib);
+    const scene = new THREE.Scene();
+    const raycaster = new THREE.Raycaster();
+    const origin = new THREE.Vector3();
+    const seatBase = new THREE.Vector3();
+    const downDir = new THREE.Vector3(0, -1, 0);
+    const focus = new THREE.Vector3();
+    const frontEdge = new THREE.Vector3();
+    const dir = new THREE.Vector3();
+
+    const violations: string[] = [];
+
+    for (const summary of listVenues()) {
+      const venue = getVenueById(summary.id)!;
+      builder.buildVenue(venue, scene);
+      builder.root.updateMatrixWorld(true);
+
+      const blockers: THREE.Object3D[] = [];
+      const supports: THREE.Object3D[] = [];
+      builder.root.traverse((obj) => {
+        if (!(obj as THREE.Mesh).isMesh) return;
+        if (obj.name === 'SubfloorSlab' || obj.name === 'FloorRisers') {
+          supports.push(obj);
+        }
+        let cur: THREE.Object3D | null = obj;
+        while (cur) {
+          if (cur.name.startsWith('Balcony_')) {
+            blockers.push(obj);
+            supports.push(obj);
+            break;
+          }
+          if (
+            cur.name === 'ProsceniumArchAssembly' ||
+            cur.name === 'OrchestraPitAssembly'
+          ) {
+            blockers.push(obj);
+            break;
+          }
+          cur = cur.parent;
+        }
+      });
+
+      const isStadium = venue.dimensions.widthM >= 60;
+      const maxFloatGapM = isStadium ? 2.2 : 0.16;
+
+      focus.set(
+        venue.stage.focusPoint.x,
+        venue.stage.focusPoint.y,
+        venue.stage.focusPoint.z,
+      );
+      frontEdge.set(0, venue.stage.heightM + 0.1, venue.stage.frontEdgeZ - 0.5);
+
+      // Check first, middle, and last seat of EVERY section/row across all 9 venues
+      // (covers every balcony lip, curved wing, side box, corner row, pit edge, and overhang edge cleanly within budget)
+      const rowGroups = new Map<string, typeof venue.seats[number][]>();
+      for (const seat of venue.seats) {
+        const key = `${seat.sectionId}|${seat.row}`;
+        let group = rowGroups.get(key);
+        if (!group) {
+          group = [];
+          rowGroups.set(key, group);
+        }
+        group.push(seat);
+      }
+
+      for (const rowSeats of rowGroups.values()) {
+        const sampleIndices = new Set<number>([
+          0,
+          Math.floor(rowSeats.length / 2),
+          rowSeats.length - 1,
+        ]);
+        for (const idx of sampleIndices) {
+          const seat = rowSeats[idx]!;
+          origin.set(seat.eyePosition.x, seat.eyePosition.y, seat.eyePosition.z);
+
+          for (const [label, target] of [
+            ['focus', focus],
+            ['edge', frontEdge],
+          ] as const) {
+            dir.subVectors(target, origin);
+            const dist = dir.length();
+            dir.divideScalar(dist);
+            raycaster.set(origin, dir);
+            raycaster.near = 0.05;
+            raycaster.far = dist - 0.15;
+            const hits = raycaster.intersectObjects(blockers, false);
+            if (hits.length > 0 && violations.length < 10) {
+              violations.push(
+                `${venue.id}:${seat.id} (${label}) hit ${hits[0]!.object.parent?.name ?? 'mesh'} at ${hits[0]!.distance.toFixed(2)}m`,
+              );
+            }
+          }
+
+          // Downward support ray starting 0.65m above seat base so any seat buried up to 65cm
+          // inside a deck hits the top face instead of bypassing front-face culling
+          seatBase.set(seat.position.x, seat.position.y + 0.65, seat.position.z);
+          raycaster.set(seatBase, downDir);
+          raycaster.near = 0.0;
+          raycaster.far = maxFloatGapM + 0.65;
+          const supportHits = raycaster.intersectObjects(supports, false);
+          if (supportHits.length === 0 && violations.length < 10) {
+            violations.push(
+              `${venue.id}:${seat.id} floating >${maxFloatGapM}m with no 3D floor/deck support beneath (y=${seat.position.y.toFixed(2)})`,
+            );
+          } else if (supportHits.length > 0) {
+            const topY = supportHits[0]!.point.y;
+            if (topY > seat.position.y + 0.07 && violations.length < 10) {
+              violations.push(
+                `${venue.id}:${seat.id} sunk ${(topY - seat.position.y).toFixed(2)}m into 3D deck`,
+              );
+            }
+          }
+        }
+      }
+    }
+
+    builder.dispose();
+    materialLib.dispose();
+    expect(violations).toEqual([]);
   });
 });

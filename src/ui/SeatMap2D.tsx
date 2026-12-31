@@ -963,9 +963,17 @@ export const SeatMap2D = memo(function SeatMap2D({
     [venue.architecture.palette.seatFabricHex],
   );
 
+  const isSingleLevelView = !(viewMode === 'all' && isMultiLevel);
+  const isZoomed = zoom.scale > MIN_ZOOM + 0.005;
+  const canZoomIn = zoom.scale < MAX_ZOOM - 0.01;
+  const canZoomOut = isZoomed;
+
   const singleDotRadius = useMemo(
-    () => computeOptimalDotRadius(visibleSeats, singleProjection.toSvg, false),
-    [visibleSeats, singleProjection],
+    () =>
+      isSingleLevelView
+        ? computeOptimalDotRadius(visibleSeats, singleProjection.toSvg, false)
+        : 2.2,
+    [isSingleLevelView, visibleSeats, singleProjection],
   );
 
   const singleViewBox = useMemo(
@@ -974,18 +982,13 @@ export const SeatMap2D = memo(function SeatMap2D({
     [zoom, singleProjection],
   );
 
-  const isSingleLevelView = !(viewMode === 'all' && isMultiLevel);
-  const isZoomed = zoom.scale > MIN_ZOOM + 0.005;
-  const canZoomIn = zoom.scale < MAX_ZOOM - 0.01;
-  const canZoomOut = isZoomed;
-
-  // Reset single-level zoom & pan cleanly on venue, elevation, or view-mode switch
+  // Reset single-level zoom & pan cleanly on venue, elevation, sub-tier, or view-mode switch
   useEffect(() => {
     setZoom(DEFAULT_ZOOM_STATE);
     setIsDragging(false);
     dragSessionRef.current = null;
     suppressClickRef.current = false;
-  }, [venue.id, activeLevelIndex, viewMode]);
+  }, [venue.id, activeLevelIndex, activeSubTierId, viewMode]);
 
   // Cursor-anchored wheel zoom with non-passive listener to prevent scroll hijacking
   useEffect(() => {
@@ -1524,6 +1527,7 @@ export const SeatMap2D = memo(function SeatMap2D({
                 onPointerMove={handleSvgPointerMove}
                 onPointerUp={finishDragSession}
                 onPointerCancel={finishDragSession}
+                onLostPointerCapture={finishDragSession}
                 onClick={() => {
                   if (suppressClickRef.current) {
                     suppressClickRef.current = false;

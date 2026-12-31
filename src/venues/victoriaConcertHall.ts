@@ -16,6 +16,7 @@ import type {
   VenueTierMeta,
 } from './types';
 import {
+  balconyFrontZAtX,
   checkOverhangAgainstBalconies,
   computeBalconyDeckY,
   deepFreeze,
@@ -30,11 +31,13 @@ import {
 const DIMENSIONS: VenueDimensions = deepFreeze({
   widthM: 21.0,
   minZM: -11.5,
-  maxZM: 28.5,
+  maxZM: 26.5,
   ceilingHeightM: 15.8,
-  hallVolumeM3: 11800,
+  hallVolumeM3: 9600,
   reverbChamberVolumeM3: 0,
 });
+
+const HALF_W = DIMENSIONS.widthM / 2;
 
 const STAGE_FOCUS: Vec3 = deepFreeze({ x: 0, y: 2.0, z: -3.6 });
 
@@ -115,24 +118,26 @@ const STAGE: StageSpec = deepFreeze({
   ],
 });
 
-/** Reduced and elevated rear Circle balcony from the 2014 acoustic renovation. */
+/** Compact elevated rear Circle balcony from the 2014 acoustic renovation (5 rows at 0.96 m pitch). */
 const BALCONIES: readonly BalconySpec[] = deepFreeze([
   {
     tierId: 'circle',
-    frontZ: 17.0,
-    rearZ: 27.0,
-    frontY: 5.4,
-    rearY: 7.8,
-    soffitFrontY: 4.95,
-    soffitRearY: 6.45,
+    frontZ: 18.8,
+    rearZ: 24.8,
+    frontY: 5.75,
+    rearY: 8.6,
+    soffitFrontY: 5.35,
+    soffitRearY: 7.3,
+    parapetHeightM: 0.46,
+    sideParapetHeightM: 0.42,
     hasSideGalleries: false,
     sideInnerX: 10.2,
     sideOuterX: 10.2,
-    sideStartZ: 17.0,
-    sideEndZ: 17.0,
-    sideFrontY: 5.4,
-    sideRearY: 5.4,
-    sideSoffitY: 4.95,
+    sideStartZ: 18.8,
+    sideEndZ: 18.8,
+    sideFrontY: 5.75,
+    sideRearY: 5.75,
+    sideSoffitY: 5.35,
   },
 ]);
 
@@ -140,6 +145,7 @@ const ARCHITECTURE_PROFILE: VenueArchitectureProfile = deepFreeze({
   wallTreatment: 'neoclassical-plaster',
   stageShape: 'rectangular',
   rearStageFeature: 'pipe-organ',
+  canopyStyle: 'translucent-reflectors',
   palette: {
     shellHex: '#241f1b',
     woodPrimaryHex: '#d4c4a8',
@@ -191,7 +197,7 @@ const ACOUSTIC_PRESETS: readonly AcousticPreset[] = deepFreeze([
     id: 'vch-chamber-orchestra',
     name: 'Chamber Orchestra',
     description:
-      'SSO Baroque & Classical tuning: overhead acoustic reflectors at 10.6 m, light wall banners, crisp 1.7 s hall reverberation.',
+      'SSO Baroque & Classical tuning: translucent overhead reflectors at 10.6 m, light wall banners, crisp 1.7 s hall reverberation.',
     canopyHeightM: 10.6,
     chamberDoorOpenness: 0,
     bannerAbsorption: 0.12,
@@ -245,12 +251,7 @@ function buildSightline(
 
   const { underOverhang, clearanceM } =
     tierId === 'stalls'
-      ? checkOverhangAgainstBalconies(
-          BALCONIES,
-          pos,
-          eye.y,
-          DIMENSIONS.widthM / 2,
-        )
+      ? checkOverhangAgainstBalconies(BALCONIES, pos, eye.y, HALF_W)
       : { underOverhang: false, clearanceM: null };
 
   let quality: SightlineQuality;
@@ -262,11 +263,11 @@ function buildSightline(
   } else if (tierId === 'circle') {
     quality = 'elevated';
     note =
-      'Elevated neo-classical Circle vantage with rich coffered-ceiling reflections and full orchestral perspective.';
+      'Elevated neo-classical Circle vantage with rich coffered-ceiling reflections and unobstructed orchestral perspective.';
   } else {
     quality = 'unobstructed';
     note =
-      'Intimate unobstructed shoebox Stalls sightline to stage platform and Klais pipe organ.';
+      'Intimate unobstructed shoebox Stalls sightline to stage platform and 2,012-pipe Klais organ.';
   }
 
   return {
@@ -292,8 +293,8 @@ function classifyPriceCategory(
 ): PriceCategory {
   if (tierId === 'stalls') {
     if (underOverhang) return isCenter ? 'CAT3' : 'CAT4';
-    if (rowIndex >= 3 && rowIndex <= 12 && isCenter) return 'CAT1';
-    if (rowIndex <= 14) return 'CAT2';
+    if (rowIndex >= 3 && rowIndex <= 14 && isCenter) return 'CAT1';
+    if (rowIndex <= 16) return 'CAT2';
     return 'CAT3';
   }
   if (rowIndex <= 1 && isCenter) return 'CAT1';
@@ -308,14 +309,14 @@ function classifyAcousticZone(
 ): AcousticZone {
   if (tierId === 'stalls') {
     if (underOverhang) return 'stalls-under-circle';
-    return rowIndex < 6 ? 'stalls-front' : 'stalls-mid';
+    return rowIndex < 7 ? 'stalls-front' : 'stalls-mid';
   }
   return 'circle-balcony';
 }
 
 /**
  * Victoria Concert Hall, Singapore (exact 2014 post-renovation capacity:
- * 538 Stalls + 135 Circle = 673 seats).
+ * 538 Stalls [23 rows A–W] + 135 Circle [5 rows A–E] = 673 seats).
  */
 export function createVictoriaConcertHall(): VenueDefinition {
   const seats: Seat[] = [];
@@ -378,33 +379,36 @@ export function createVictoriaConcertHall(): VenueDefinition {
     });
   };
 
-  // 1. STALLS (Rows A–T, 20 rows, exact 538 seats)
+  // 1. STALLS (Authentic 23 rows A–W, narrower shoebox blocks across 2 aisles = exact 538 seats)
   const stallsLayout: Array<{ row: string; l: number; c: number; r: number }> = [
-    { row: 'A', l: 6, c: 12, r: 6 },
-    { row: 'B', l: 6, c: 12, r: 6 },
-    { row: 'C', l: 6, c: 14, r: 6 },
-    { row: 'D', l: 6, c: 14, r: 6 },
-    { row: 'E', l: 6, c: 14, r: 6 },
-    { row: 'F', l: 7, c: 14, r: 7 },
-    { row: 'G', l: 7, c: 14, r: 7 },
-    { row: 'H', l: 7, c: 14, r: 7 },
-    { row: 'I', l: 7, c: 14, r: 7 },
-    { row: 'J', l: 7, c: 14, r: 7 },
-    { row: 'K', l: 7, c: 14, r: 7 },
-    { row: 'L', l: 7, c: 14, r: 7 },
-    { row: 'M', l: 7, c: 14, r: 7 },
-    { row: 'N', l: 7, c: 14, r: 7 },
-    { row: 'O', l: 7, c: 14, r: 7 },
-    { row: 'P', l: 7, c: 14, r: 7 },
-    { row: 'Q', l: 7, c: 14, r: 7 },
-    { row: 'R', l: 7, c: 14, r: 7 },
-    { row: 'S', l: 7, c: 14, r: 7 },
-    { row: 'T', l: 5, c: 10, r: 5 },
+    { row: 'A', l: 5, c: 10, r: 5 }, // 20
+    { row: 'B', l: 5, c: 10, r: 5 }, // 20
+    { row: 'C', l: 6, c: 10, r: 6 }, // 22
+    { row: 'D', l: 6, c: 10, r: 6 }, // 22
+    { row: 'E', l: 6, c: 12, r: 6 }, // 24
+    { row: 'F', l: 6, c: 12, r: 6 }, // 24
+    { row: 'G', l: 6, c: 12, r: 6 }, // 24
+    { row: 'H', l: 6, c: 12, r: 6 }, // 24
+    { row: 'I', l: 6, c: 12, r: 6 }, // 24
+    { row: 'J', l: 6, c: 12, r: 6 }, // 24
+    { row: 'K', l: 6, c: 12, r: 6 }, // 24
+    { row: 'L', l: 6, c: 12, r: 6 }, // 24
+    { row: 'M', l: 6, c: 12, r: 6 }, // 24
+    { row: 'N', l: 6, c: 12, r: 6 }, // 24
+    { row: 'O', l: 6, c: 12, r: 6 }, // 24
+    { row: 'P', l: 6, c: 12, r: 6 }, // 24
+    { row: 'Q', l: 6, c: 12, r: 6 }, // 24
+    { row: 'R', l: 6, c: 12, r: 6 }, // 24
+    { row: 'S', l: 6, c: 12, r: 6 }, // 24
+    { row: 'T', l: 6, c: 12, r: 6 }, // 24 -- rear stalls under raised Circle
+    { row: 'U', l: 6, c: 12, r: 6 }, // 24
+    { row: 'V', l: 6, c: 12, r: 6 }, // 24
+    { row: 'W', l: 6, c: 10, r: 6 }, // 22 -- total = 538
   ];
 
   stallsLayout.forEach((spec, rowIndex) => {
-    const baseZ = 2.0 + rowIndex * 0.96;
-    const floorY = 0.06 * rowIndex + 0.0028 * rowIndex * rowIndex;
+    const baseZ = 2.3 + rowIndex * 0.88;
+    const floorY = 0.095 * rowIndex + 0.0014 * rowIndex * rowIndex;
     const entries = makeMultiBlockRowPositions(
       [
         { block: 'L' as const, count: spec.l },
@@ -412,7 +416,7 @@ export function createVictoriaConcertHall(): VenueDefinition {
         { block: 'R' as const, count: spec.r },
       ],
       0.54,
-      1.05,
+      1.0,
     );
 
     for (const e of entries) {
@@ -438,31 +442,31 @@ export function createVictoriaConcertHall(): VenueDefinition {
     }
   });
 
-  // 2. CIRCLE (Rows A–E, 5 rows, exact 135 seats)
+  // 2. CIRCLE (Rows A–E, 5 compact rear rows at authentic 0.96 m pitch = exact 135 seats)
   const circleBalcony = BALCONIES[0]!;
   const circleLayout: Array<{ row: string; l: number; c: number; r: number }> = [
-    { row: 'A', l: 7, c: 15, r: 7 },
-    { row: 'B', l: 7, c: 15, r: 7 },
-    { row: 'C', l: 7, c: 14, r: 7 },
-    { row: 'D', l: 6, c: 14, r: 6 },
-    { row: 'E', l: 5, c: 13, r: 5 },
+    { row: 'A', l: 7, c: 15, r: 7 }, // 29
+    { row: 'B', l: 7, c: 15, r: 7 }, // 29
+    { row: 'C', l: 7, c: 14, r: 7 }, // 28
+    { row: 'D', l: 6, c: 14, r: 6 }, // 26
+    { row: 'E', l: 5, c: 13, r: 5 }, // 23 -- total = 135
   ];
 
   circleLayout.forEach((spec, rowIndex) => {
-    const baseZ = 18.0 + rowIndex * 1.75;
     const entries = makeMultiBlockRowPositions(
       [
         { block: 'L' as const, count: spec.l },
         { block: 'C' as const, count: spec.c },
         { block: 'R' as const, count: spec.r },
       ],
-      0.55,
-      1.0,
+      0.54,
+      0.95,
     );
 
     for (const e of entries) {
-      const z = baseZ - 0.0018 * e.x * e.x;
-      const floorY = computeBalconyDeckY(circleBalcony, z);
+      const localFrontZ = balconyFrontZAtX(circleBalcony, e.x, HALF_W);
+      const z = localFrontZ + 0.85 + rowIndex * 0.96 - 0.0014 * e.x * e.x;
+      const floorY = computeBalconyDeckY(circleBalcony, z, e.x, HALF_W);
       const sectionLabel =
         e.block === 'L'
           ? 'Circle Left'
@@ -494,7 +498,7 @@ export function createVictoriaConcertHall(): VenueDefinition {
       shortCode: 'ST',
       levelIndex: 0,
       description:
-        'Intimate neo-classical main orchestra floor facing the Tasmanian-style timber stage and 2,012-pipe Klais organ.',
+        'Intimate 23-row neo-classical shoebox floor (A–W) facing the oak concert stage and 2,012-pipe Klais organ.',
       seatCount: countByTier('stalls'),
     },
     {
@@ -503,7 +507,7 @@ export function createVictoriaConcertHall(): VenueDefinition {
       shortCode: 'CR',
       levelIndex: 1,
       description:
-        'Elevated rear heritage balcony redesigned in 2014 to maximize acoustic volume and coffered-ceiling clarity.',
+        'Compact 5-row elevated rear heritage balcony (A–E) redesigned in 2014 for optimal acoustic volume and coffered-ceiling clarity.',
       seatCount: countByTier('circle'),
     },
   ];
@@ -516,7 +520,8 @@ export function createVictoriaConcertHall(): VenueDefinition {
     enclosureType: 'enclosed-hall',
     architectureStyle: 'Neo-Classical Shoebox Concert Hall (1905 / 2014)',
     acousticsDesigner: 'Arup Acoustics & Kahle Acoustics (W Architects, 2014)',
-    officialUrl: 'https://artshousegroup.sg/victoria-theatre-and-victoria-concert-hall',
+    officialUrl:
+      'https://artshousegroup.sg/victoria-theatre-and-victoria-concert-hall',
     architecture: ARCHITECTURE_PROFILE,
     surfaceMaterials: SURFACE_MATERIALS,
     capacity: {
@@ -538,7 +543,7 @@ export function createVictoriaConcertHall(): VenueDefinition {
     balconies: BALCONIES,
     tiers,
     acousticPresets: ACOUSTIC_PRESETS,
-    defaultSeatId: 'ST-H-14',
+    defaultSeatId: 'ST-H-12',
     seats,
   };
 }

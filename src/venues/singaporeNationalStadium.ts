@@ -142,12 +142,14 @@ const BALCONIES: readonly BalconySpec[] = deepFreeze([
     rearY: 21.6,
     soffitFrontY: 12.4,
     soffitRearY: 17.5,
+    parapetHeightM: 0.48,
+    sideParapetHeightM: 0.4,
     sideInnerX: 35.0,
     sideOuterX: 48.0,
     sideStartZ: -8.0,
     sideEndZ: 56.0,
-    sideFrontY: 13.85,
-    sideRearY: 20.2,
+    sideFrontY: 13.4,
+    sideRearY: 22.6,
     sideSoffitY: 12.8,
   },
   {
@@ -155,15 +157,17 @@ const BALCONIES: readonly BalconySpec[] = deepFreeze([
     frontZ: 68.0,
     rearZ: 90.0,
     frontY: 25.25,
-    rearY: 37.1,
+    rearY: 37.5,
     soffitFrontY: 25.0,
     soffitRearY: 32.0,
+    parapetHeightM: 0.48,
+    sideParapetHeightM: 0.4,
     sideInnerX: 42.5,
     sideOuterX: 55.0,
     sideStartZ: -8.0,
     sideEndZ: 68.0,
-    sideFrontY: 26.8,
-    sideRearY: 34.4,
+    sideFrontY: 26.6,
+    sideRearY: 39.8,
     sideSoffitY: 25.6,
   },
 ]);
@@ -678,7 +682,7 @@ export function createSingaporeNationalStadium(): VenueDefinition {
     for (let rowIndex = 0; rowIndex < 6; rowIndex++) {
       const row = rowLetter(rowIndex);
       const x = sc.sign * (36.2 + rowIndex * 2.15);
-      const y = midBaseY + rowIndex * 1.05;
+      const y = 14.9 + rowIndex * 1.5;
       const seatCount = 22;
       const zStart = -4.0;
       const zEnd = 52.0;
@@ -739,11 +743,11 @@ export function createSingaporeNationalStadium(): VenueDefinition {
   ];
 
   for (const cc of midCornerConfigs) {
+    const midBalcony = BALCONIES[0]!;
     for (let rowIndex = 0; rowIndex < midCornerCounts.length; rowIndex++) {
       const row = rowLetter(rowIndex);
       const count = midCornerCounts[rowIndex]!;
       const radius = 6.2 + rowIndex * 2.15;
-      const y = midBaseY + rowIndex * 0.98;
       const thetaStart = (15 * Math.PI) / 180;
       const thetaEnd = (75 * Math.PI) / 180;
       const stepTheta = (thetaEnd - thetaStart) / (count - 1);
@@ -752,6 +756,30 @@ export function createSingaporeNationalStadium(): VenueDefinition {
         const theta = thetaStart + i * stepTheta;
         const x = cc.sign * (30.0 + radius * Math.cos(theta));
         const z = 54.5 + radius * Math.sin(theta);
+        const absX = Math.abs(x);
+        const tRear = Math.max(
+          0,
+          Math.min(
+            1,
+            (z - midBalcony.frontZ) / (midBalcony.rearZ - midBalcony.frontZ),
+          ),
+        );
+        const rearDeckY =
+          midBalcony.frontY + tRear * (midBalcony.rearY - midBalcony.frontY);
+        const tSide = Math.max(
+          0,
+          Math.min(
+            1,
+            (absX - midBalcony.sideInnerX) /
+              (midBalcony.sideOuterX - midBalcony.sideInnerX),
+          ),
+        );
+        const sideDeckY =
+          midBalcony.sideFrontY +
+          tSide * (midBalcony.sideRearY - midBalcony.sideFrontY);
+        const onSide = absX >= midBalcony.sideInnerX;
+        const deckY = onSide ? Math.max(rearDeckY, sideDeckY) : rearDeckY;
+        const y = Math.max(deckY + 0.35, midBaseY + rowIndex * 1.05);
         pushSeat({
           id: `MT-${cc.code}-${row}-${padSeatNumber(seatNum)}`,
           tierId: 'mid-tier',
@@ -786,7 +814,7 @@ export function createSingaporeNationalStadium(): VenueDefinition {
     for (let rowIndex = 0; rowIndex < 5; rowIndex++) {
       const row = rowLetter(rowIndex);
       const x = sc.sign * (44.0 + rowIndex * 2.4);
-      const y = upperBaseY + rowIndex * 1.45;
+      const y = 28.2 + rowIndex * 2.75;
       const seatCount = 22;
       const zStart = -4.0;
       const zEnd = 64.0;

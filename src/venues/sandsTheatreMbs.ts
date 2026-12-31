@@ -16,8 +16,10 @@ import type {
   VenueTierMeta,
 } from './types';
 import {
+  balconyFrontZAtX,
   checkOverhangAgainstBalconies,
   computeBalconyDeckY,
+  computeSideGalleryDeckY,
   deepFreeze,
   makeMultiBlockRowPositions,
   normalizeVec3,
@@ -31,10 +33,12 @@ const DIMENSIONS: VenueDimensions = deepFreeze({
   widthM: 36.0,
   minZM: -18.0,
   maxZM: 36.5,
-  ceilingHeightM: 23.0,
-  hallVolumeM3: 35500,
+  ceilingHeightM: 26.5,
+  hallVolumeM3: 21500,
   reverbChamberVolumeM3: 0,
 });
+
+const HALF_W = DIMENSIONS.widthM / 2;
 
 const STAGE_FOCUS: Vec3 = deepFreeze({ x: 0, y: 2.4, z: -6.0 });
 
@@ -106,41 +110,47 @@ const STAGE: StageSpec = deepFreeze({
   ],
 });
 
-/** Dress Circle (with MBS flanking VIP Boxes) and rear-only upper Grand Circle. */
+/** Curved Dress Circle (with flanking VIP Boxes 7 & 8) and steeply raked rear-only Grand Circle. */
 const BALCONIES: readonly BalconySpec[] = deepFreeze([
   {
     tierId: 'dress-circle',
-    frontZ: 18.0,
+    frontZ: 18.4,
     rearZ: 31.8,
-    frontY: 5.8,
-    rearY: 10.8,
-    soffitFrontY: 5.35,
-    soffitRearY: 8.8,
+    frontY: 5.9,
+    rearY: 11.8,
+    soffitFrontY: 5.45,
+    soffitRearY: 9.8,
+    frontCurveDepthM: 2.4,
+    parapetHeightM: 0.46,
+    sideParapetHeightM: 0.4,
     hasSideGalleries: true,
     sideInnerX: 14.8,
     sideOuterX: 17.6,
-    sideStartZ: 3.5,
-    sideEndZ: 18.0,
-    sideFrontY: 5.8,
-    sideRearY: 6.4,
-    sideSoffitY: 5.35,
+    sideStartZ: 4.5,
+    sideEndZ: 16.7,
+    sideFrontY: 5.9,
+    sideRearY: 8.2,
+    sideSoffitY: 5.45,
   },
   {
     tierId: 'grand-circle',
     frontZ: 22.8,
     rearZ: 35.6,
-    frontY: 12.8,
-    rearY: 17.9,
-    soffitFrontY: 12.3,
-    soffitRearY: 15.9,
+    frontY: 13.0,
+    rearY: 22.0,
+    soffitFrontY: 12.5,
+    soffitRearY: 19.6,
+    frontCurveDepthM: 2.6,
+    parapetHeightM: 0.46,
+    sideParapetHeightM: 0.4,
     hasSideGalleries: false,
     sideInnerX: 17.6,
     sideOuterX: 17.6,
     sideStartZ: 22.8,
     sideEndZ: 22.8,
-    sideFrontY: 12.8,
-    sideRearY: 12.8,
-    sideSoffitY: 12.3,
+    sideFrontY: 13.0,
+    sideRearY: 13.0,
+    sideSoffitY: 12.5,
   },
 ]);
 
@@ -148,6 +158,12 @@ const ARCHITECTURE_PROFILE: VenueArchitectureProfile = deepFreeze({
   wallTreatment: 'timber-louvres',
   stageShape: 'proscenium',
   rearStageFeature: 'proscenium-curtain',
+  prosceniumHeightM: 12.0,
+  orchestraPit: {
+    depthM: 3.0,
+    recessedY: -1.5,
+    widthM: 18.0,
+  },
   palette: {
     shellHex: '#111218',
     woodPrimaryHex: '#6d4c38',
@@ -165,15 +181,15 @@ const SURFACE_MATERIALS: VenueSurfaceMaterials = deepFreeze({
     scattering: 0.24,
   },
   walls: {
-    absorption: [0.13, 0.14, 0.14, 0.15, 0.16, 0.17],
+    absorption: [0.09, 0.09, 0.09, 0.1, 0.11, 0.12],
     scattering: 0.45,
   },
   ceiling: {
-    absorption: [0.09, 0.1, 0.1, 0.11, 0.12, 0.14],
+    absorption: [0.06, 0.07, 0.07, 0.08, 0.09, 0.1],
     scattering: 0.34,
   },
   floor: {
-    absorption: [0.42, 0.52, 0.62, 0.66, 0.68, 0.66],
+    absorption: [0.32, 0.4, 0.46, 0.5, 0.52, 0.5],
     scattering: 0.66,
   },
   balcony: {
@@ -211,7 +227,7 @@ const ACOUSTIC_PRESETS: readonly AcousticPreset[] = deepFreeze([
     id: 'sands-orchestral-live',
     name: 'Live Orchestra & Film in Concert',
     description:
-      'Retracted banners for warmer hall bloom across Stalls, Dress Circle VIP Boxes, and Grand Circle.',
+      'Retracted banners for warmer hall bloom across Stalls, VIP Boxes, Dress Circle, and Grand Circle.',
     canopyHeightM: null,
     chamberDoorOpenness: 0,
     bannerAbsorption: 0.2,
@@ -235,7 +251,7 @@ const ACOUSTIC_PRESETS: readonly AcousticPreset[] = deepFreeze([
 
 function buildSightline(
   tierId: VenueTierId,
-  isSideBox: boolean,
+  boxKind: 'none' | 'stalls-vip' | 'dress-circle-vip',
   pos: Vec3,
   eye: Vec3,
 ): { sightline: SeatSightline; yawRad: number; pitchRad: number } {
@@ -263,31 +279,36 @@ function buildSightline(
     upperBalconies,
     pos,
     eye.y,
-    DIMENSIONS.widthM / 2,
+    HALF_W,
   );
 
   let quality: SightlineQuality;
   let note: string;
 
-  if (isSideBox) {
+  if (boxKind === 'dress-circle-vip') {
     quality = 'side-angle';
     note =
-      'Private Dress Circle VIP Box flanking the auditorium with unobstructed angled view of stage and orchestra pit.';
+      'Private Dress Circle VIP Box (Boxes 7–8) with elevated angled near-wing proscenium framing and direct view of orchestra pit.';
+  } else if (boxKind === 'stalls-vip') {
+    quality = 'side-angle';
+    note = underOverhang
+      ? `Private Stalls VIP Box (Boxes 1–6) tucked beneath Dress Circle wing (${clearanceM?.toFixed(2)} m clearance) with angled near-wing proscenium framing.`
+      : 'Private raised Stalls VIP Box (Boxes 1–6) with angled near-wing proscenium framing.';
   } else if (underOverhang) {
     quality = 'under-balcony';
-    note = `Under balcony overhang (${clearanceM?.toFixed(2)} m above eye height); crisp amplified presence with reduced upper-ceiling bloom.`;
+    note = `Under curved balcony overhang (${clearanceM?.toFixed(2)} m above eye height); crisp amplified presence with reduced upper-ceiling bloom.`;
   } else if (tierId === 'grand-circle') {
     quality = 'elevated';
     note =
-      'Elevated Grand Circle bird’s-eye perspective framing full-stage Broadway choreography and scenic design.';
+      'Steeply raked Grand Circle bird’s-eye perspective framing full-stage Broadway choreography and scenic design with unobstructed sightlines.';
   } else if (tierId === 'dress-circle') {
     quality = 'elevated';
     note =
-      'Prime elevated Dress Circle sightline looking cleanly across the entire proscenium stage.';
+      'Prime elevated curved Dress Circle sightline looking cleanly across the entire proscenium stage.';
   } else {
     quality = 'unobstructed';
     note =
-      'Direct unobstructed Broadway Stalls sightline to performers and orchestra pit.';
+      'Direct unobstructed Broadway Stalls sightline to performers and sunken orchestra pit.';
   }
 
   return {
@@ -312,13 +333,13 @@ function classifyPriceCategory(
   isSideBox: boolean,
   underOverhang: boolean,
 ): PriceCategory {
+  if (isSideBox) return 'CAT1';
   if (tierId === 'stalls') {
-    if (rowIndex >= 2 && rowIndex <= 13 && isCenter) return 'CAT1';
+    if (rowIndex >= 2 && rowIndex <= 14 && isCenter) return 'CAT1';
     if (!underOverhang) return 'CAT2';
     return isCenter ? 'CAT3' : 'CAT4';
   }
   if (tierId === 'dress-circle') {
-    if (isSideBox) return 'CAT1';
     if (rowIndex <= 4 && isCenter) return 'CAT1';
     if (!underOverhang) return 'CAT2';
     return 'CAT3';
@@ -331,15 +352,16 @@ function classifyPriceCategory(
 function classifyAcousticZone(
   tierId: VenueTierId,
   rowIndex: number,
-  isSideBox: boolean,
+  boxKind: 'none' | 'stalls-vip' | 'dress-circle-vip',
   underOverhang: boolean,
 ): AcousticZone {
+  if (boxKind === 'stalls-vip') return 'stalls-vip-box';
+  if (boxKind === 'dress-circle-vip') return 'dress-circle-vip-box';
   if (tierId === 'stalls') {
     if (underOverhang) return 'stalls-under-dress-circle';
-    return rowIndex < 8 ? 'stalls-vip' : 'stalls-mid';
+    return rowIndex < 9 ? 'stalls-vip' : 'stalls-mid';
   }
   if (tierId === 'dress-circle') {
-    if (isSideBox) return 'dress-circle-vip-box';
     return underOverhang ? 'dress-circle-under-grand' : 'dress-circle-front';
   }
   return 'grand-circle-upper';
@@ -347,7 +369,8 @@ function classifyAcousticZone(
 
 /**
  * Sands Theatre at Marina Bay Sands, Singapore (exact Broadway touring capacity:
- * 983 Stalls + 562 Dress Circle + 610 Grand Circle = 2,155 seats).
+ * 983 Stalls [947 main floor + 36 VIP Boxes 1–6] + 562 Dress Circle [530 rear + 32 VIP Boxes 7–8]
+ * + 610 Grand Circle = 2,155 seats).
  */
 export function createSandsTheatreMbs(): VenueDefinition {
   const seats: Seat[] = [];
@@ -364,7 +387,7 @@ export function createSandsTheatreMbs(): VenueDefinition {
     label: string;
     pos: Vec3;
     isCenter: boolean;
-    isSideBox: boolean;
+    boxKind: 'none' | 'stalls-vip' | 'dress-circle-vip';
   }): void => {
     const pos: Vec3 = {
       x: round3(params.pos.x),
@@ -378,7 +401,7 @@ export function createSandsTheatreMbs(): VenueDefinition {
     };
     const { sightline, yawRad, pitchRad } = buildSightline(
       params.tierId,
-      params.isSideBox,
+      params.boxKind,
       pos,
       eye,
     );
@@ -402,62 +425,62 @@ export function createSandsTheatreMbs(): VenueDefinition {
         params.tierId,
         params.rowIndex,
         params.isCenter,
-        params.isSideBox,
+        params.boxKind !== 'none',
         sightline.underOverhang,
       ),
       acousticZone: classifyAcousticZone(
         params.tierId,
         params.rowIndex,
-        params.isSideBox,
+        params.boxKind,
         sightline.underOverhang,
       ),
     });
   };
 
-  // 1. STALLS (Rows A–Y, 25 rows, exact 983 seats)
+  // 1a. STALLS MAIN FLOOR (Front pit rows AA, BB, CC + main rows A–V = exact 947 seats)
   const stallsLayout: Array<{ row: string; l: number; c: number; r: number }> = [
-    { row: 'A', l: 8, c: 16, r: 8 },
-    { row: 'B', l: 8, c: 16, r: 8 },
-    { row: 'C', l: 10, c: 18, r: 10 },
-    { row: 'D', l: 10, c: 18, r: 10 },
-    { row: 'E', l: 10, c: 18, r: 10 },
-    { row: 'F', l: 11, c: 20, r: 11 },
-    { row: 'G', l: 11, c: 20, r: 11 },
-    { row: 'H', l: 11, c: 20, r: 11 },
-    { row: 'I', l: 11, c: 20, r: 11 },
-    { row: 'J', l: 11, c: 20, r: 11 },
-    { row: 'K', l: 11, c: 20, r: 11 },
-    { row: 'L', l: 11, c: 20, r: 11 },
-    { row: 'M', l: 11, c: 20, r: 11 },
-    { row: 'N', l: 11, c: 20, r: 11 },
-    { row: 'O', l: 11, c: 20, r: 11 },
-    { row: 'P', l: 11, c: 20, r: 11 },
-    { row: 'Q', l: 11, c: 20, r: 11 },
-    { row: 'R', l: 11, c: 20, r: 11 },
-    { row: 'S', l: 11, c: 20, r: 11 },
-    { row: 'T', l: 10, c: 18, r: 10 },
-    { row: 'U', l: 10, c: 18, r: 10 },
-    { row: 'V', l: 10, c: 18, r: 10 },
-    { row: 'W', l: 10, c: 18, r: 10 },
-    { row: 'X', l: 9, c: 16, r: 9 },
-    { row: 'Y', l: 8, c: 15, r: 8 },
+    { row: 'AA', l: 7, c: 16, r: 7 }, // 30
+    { row: 'BB', l: 7, c: 16, r: 7 }, // 30
+    { row: 'CC', l: 7, c: 16, r: 7 }, // 30
+    { row: 'A', l: 8, c: 18, r: 8 }, // 34
+    { row: 'B', l: 8, c: 18, r: 8 }, // 34
+    { row: 'C', l: 10, c: 20, r: 10 }, // 40
+    { row: 'D', l: 10, c: 20, r: 10 }, // 40
+    { row: 'E', l: 10, c: 20, r: 10 }, // 40
+    { row: 'F', l: 10, c: 20, r: 10 }, // 40
+    { row: 'G', l: 10, c: 20, r: 10 }, // 40
+    { row: 'H', l: 10, c: 20, r: 10 }, // 40
+    { row: 'I', l: 10, c: 20, r: 10 }, // 40
+    { row: 'J', l: 10, c: 20, r: 10 }, // 40
+    { row: 'K', l: 10, c: 20, r: 10 }, // 40
+    { row: 'L', l: 10, c: 20, r: 10 }, // 40
+    { row: 'M', l: 10, c: 20, r: 10 }, // 40
+    { row: 'N', l: 10, c: 20, r: 10 }, // 40
+    { row: 'O', l: 10, c: 20, r: 10 }, // 40
+    { row: 'P', l: 10, c: 20, r: 10 }, // 40
+    { row: 'Q', l: 10, c: 18, r: 10 }, // 38
+    { row: 'R', l: 10, c: 18, r: 10 }, // 38
+    { row: 'S', l: 10, c: 18, r: 10 }, // 38
+    { row: 'T', l: 10, c: 18, r: 10 }, // 38
+    { row: 'U', l: 10, c: 18, r: 10 }, // 38
+    { row: 'V', l: 10, c: 19, r: 10 }, // 39 -- total = 947
   ];
 
   stallsLayout.forEach((spec, rowIndex) => {
-    const baseZ = 2.6 + rowIndex * 0.96;
-    const floorY = 0.09 * rowIndex + 0.0024 * rowIndex * rowIndex;
+    const baseZ = 2.2 + rowIndex * 0.94;
+    const floorY = 0.1 * rowIndex + 0.002 * rowIndex * rowIndex;
     const entries = makeMultiBlockRowPositions(
       [
         { block: 'L' as const, count: spec.l },
         { block: 'C' as const, count: spec.c },
         { block: 'R' as const, count: spec.r },
       ],
-      0.54,
-      1.1,
+      0.53,
+      1.05,
     );
 
     for (const e of entries) {
-      const curveZ = -0.002 * e.x * e.x;
+      const curveZ = -0.0022 * e.x * e.x;
       const sectionLabel =
         e.block === 'L'
           ? 'Stalls Left'
@@ -475,43 +498,81 @@ export function createSandsTheatreMbs(): VenueDefinition {
         label: `Stalls Row ${spec.row} Seat ${e.seatNum}`,
         pos: { x: e.x, y: floorY, z: baseZ + curveZ },
         isCenter: e.block === 'C',
-        isSideBox: false,
+        boxKind: 'none',
       });
     }
   });
 
-  // 2. DRESS CIRCLE (502 rear + 60 side VIP Boxes = exact 562 seats)
+  // 1b. STALLS FLANKING VIP BOXES 1–6 (18 Left Boxes 1/3/5 + 18 Right Boxes 2/4/6 = exact 36 seats -> 983 Stalls)
+  for (const sc of [
+    {
+      sectionId: 'BX-L',
+      sign: -1 as const,
+      label: 'Stalls VIP Boxes 1, 3 & 5 (Left)',
+    },
+    {
+      sectionId: 'BX-R',
+      sign: 1 as const,
+      label: 'Stalls VIP Boxes 2, 4 & 6 (Right)',
+    },
+  ]) {
+    const boxRows = [
+      { row: 'A', rowIndex: 0, count: 9, x: sc.sign * 15.2, y: 1.4, z0: 5.5, z1: 14.3 },
+      { row: 'B', rowIndex: 1, count: 9, x: sc.sign * 16.2, y: 2.0, z0: 5.5, z1: 14.3 },
+    ];
+    for (const r of boxRows) {
+      const stepZ = (r.z1 - r.z0) / (r.count - 1);
+      for (let i = 0; i < r.count; i += 1) {
+        const seatNum = i + 1;
+        pushSeat({
+          id: `${sc.sectionId}-${r.row}-${padSeatNumber(seatNum)}`,
+          tierId: 'stalls',
+          sectionId: sc.sectionId,
+          sectionLabel: sc.label,
+          row: r.row,
+          rowIndex: r.rowIndex,
+          number: seatNum,
+          label: `${sc.label} Row ${r.row} Seat ${seatNum}`,
+          pos: { x: r.x, y: r.y, z: r.z0 + i * stepZ },
+          isCenter: false,
+          boxKind: 'stalls-vip',
+        });
+      }
+    }
+  }
+
+  // 2. DRESS CIRCLE (530 curved rear + 32 VIP Boxes 7 & 8 = exact 562 seats)
   const dcBalcony = BALCONIES[0]!;
   const dcLayout: Array<{ row: string; l: number; c: number; r: number }> = [
-    { row: 'A', l: 11, c: 22, r: 11 },
-    { row: 'B', l: 11, c: 22, r: 11 },
-    { row: 'C', l: 11, c: 22, r: 11 },
-    { row: 'D', l: 11, c: 22, r: 11 },
-    { row: 'E', l: 11, c: 22, r: 11 },
-    { row: 'F', l: 11, c: 22, r: 11 },
-    { row: 'G', l: 11, c: 22, r: 11 },
-    { row: 'H', l: 11, c: 22, r: 11 },
-    { row: 'I', l: 11, c: 22, r: 11 },
-    { row: 'J', l: 9, c: 18, r: 9 },
-    { row: 'K', l: 9, c: 18, r: 9 },
-    { row: 'L', l: 8, c: 18, r: 8 },
+    { row: 'A', l: 11, c: 24, r: 11 }, // 46
+    { row: 'B', l: 11, c: 24, r: 11 }, // 46
+    { row: 'C', l: 11, c: 24, r: 11 }, // 46
+    { row: 'D', l: 11, c: 24, r: 11 }, // 46
+    { row: 'E', l: 11, c: 24, r: 11 }, // 46
+    { row: 'F', l: 11, c: 24, r: 11 }, // 46
+    { row: 'G', l: 11, c: 24, r: 11 }, // 46
+    { row: 'H', l: 11, c: 24, r: 11 }, // 46
+    { row: 'I', l: 11, c: 24, r: 11 }, // 46
+    { row: 'J', l: 10, c: 20, r: 10 }, // 40
+    { row: 'K', l: 10, c: 20, r: 10 }, // 40
+    { row: 'L', l: 9, c: 18, r: 9 }, // 36 -- total = 530
   ];
 
   dcLayout.forEach((spec, rowIndex) => {
-    const baseZ = 19.0 + rowIndex * 1.05;
     const entries = makeMultiBlockRowPositions(
       [
         { block: 'L' as const, count: spec.l },
         { block: 'C' as const, count: spec.c },
         { block: 'R' as const, count: spec.r },
       ],
-      0.54,
-      1.05,
+      0.53,
+      1.0,
     );
 
     for (const e of entries) {
-      const z = baseZ - 0.0018 * e.x * e.x;
-      const floorY = computeBalconyDeckY(dcBalcony, z);
+      const localFrontZ = balconyFrontZAtX(dcBalcony, e.x, HALF_W);
+      const z = localFrontZ + 0.78 + rowIndex * 1.0;
+      const floorY = computeBalconyDeckY(dcBalcony, z, e.x, HALF_W);
       pushSeat({
         id: `DC-C-${spec.row}-${padSeatNumber(e.seatNum)}`,
         tierId: 'dress-circle',
@@ -523,19 +584,37 @@ export function createSandsTheatreMbs(): VenueDefinition {
         label: `Dress Circle Row ${spec.row} Seat ${e.seatNum}`,
         pos: { x: e.x, y: floorY, z },
         isCenter: e.block === 'C',
-        isSideBox: false,
+        boxKind: 'none',
       });
     }
   });
 
-  // Dress Circle Left & Right VIP Boxes (30 each side = 60 seats)
+  // Dress Circle Flanking VIP Boxes 7 & 8 (16 each side = 32 seats -> 562 Dress Circle)
   for (const sc of [
-    { side: 'L' as const, sign: -1 as const, label: 'Dress Circle Left Boxes' },
-    { side: 'R' as const, sign: 1 as const, label: 'Dress Circle Right Boxes' },
+    { side: 'L' as const, sign: -1 as const, label: 'Dress Circle VIP Box 7 (Left)' },
+    { side: 'R' as const, sign: 1 as const, label: 'Dress Circle VIP Box 8 (Right)' },
   ]) {
+    const absXA = dcBalcony.sideInnerX + 0.72;
+    const absXB = dcBalcony.sideInnerX + 1.72;
     const boxRows = [
-      { row: 'A', rowIndex: 0, count: 16, x: sc.sign * 15.4, y: dcBalcony.sideFrontY, z0: 4.4, z1: 16.8 },
-      { row: 'B', rowIndex: 1, count: 14, x: sc.sign * 16.5, y: dcBalcony.sideRearY, z0: 5.0, z1: 16.2 },
+      {
+        row: 'A',
+        rowIndex: 0,
+        count: 8,
+        x: sc.sign * absXA,
+        y: computeSideGalleryDeckY(dcBalcony, absXA),
+        z0: 6.0,
+        z1: 14.4,
+      },
+      {
+        row: 'B',
+        rowIndex: 1,
+        count: 8,
+        x: sc.sign * absXB,
+        y: computeSideGalleryDeckY(dcBalcony, absXB),
+        z0: 6.4,
+        z1: 14.0,
+      },
     ];
     for (const r of boxRows) {
       const stepZ = (r.z1 - r.z0) / (r.count - 1);
@@ -552,45 +631,45 @@ export function createSandsTheatreMbs(): VenueDefinition {
           label: `${sc.label} Row ${r.row} Seat ${seatNum}`,
           pos: { x: r.x, y: r.y, z: r.z0 + i * stepZ },
           isCenter: false,
-          isSideBox: true,
+          boxKind: 'dress-circle-vip',
         });
       }
     }
   }
 
-  // 3. GRAND CIRCLE (Rows A–M, 13 rear rows, exact 610 seats)
+  // 3. GRAND CIRCLE (Rows A–M, 13 steeply raked curved rear rows = exact 610 seats)
   const gcBalcony = BALCONIES[1]!;
   const gcLayout: Array<{ row: string; l: number; c: number; r: number }> = [
-    { row: 'A', l: 13, c: 24, r: 13 },
-    { row: 'B', l: 13, c: 24, r: 13 },
-    { row: 'C', l: 13, c: 24, r: 13 },
-    { row: 'D', l: 13, c: 24, r: 13 },
-    { row: 'E', l: 13, c: 24, r: 13 },
-    { row: 'F', l: 13, c: 24, r: 13 },
-    { row: 'G', l: 13, c: 24, r: 13 },
-    { row: 'H', l: 12, c: 22, r: 12 },
-    { row: 'I', l: 12, c: 22, r: 12 },
-    { row: 'J', l: 12, c: 22, r: 12 },
-    { row: 'K', l: 11, c: 20, r: 11 },
-    { row: 'L', l: 11, c: 20, r: 11 },
-    { row: 'M', l: 10, c: 18, r: 10 },
+    { row: 'A', l: 13, c: 24, r: 13 }, // 50
+    { row: 'B', l: 13, c: 24, r: 13 }, // 50
+    { row: 'C', l: 13, c: 24, r: 13 }, // 50
+    { row: 'D', l: 13, c: 24, r: 13 }, // 50
+    { row: 'E', l: 13, c: 24, r: 13 }, // 50
+    { row: 'F', l: 13, c: 24, r: 13 }, // 50
+    { row: 'G', l: 13, c: 24, r: 13 }, // 50
+    { row: 'H', l: 12, c: 22, r: 12 }, // 46
+    { row: 'I', l: 12, c: 22, r: 12 }, // 46
+    { row: 'J', l: 12, c: 22, r: 12 }, // 46
+    { row: 'K', l: 11, c: 20, r: 11 }, // 42
+    { row: 'L', l: 11, c: 20, r: 11 }, // 42
+    { row: 'M', l: 10, c: 18, r: 10 }, // 38 -- total = 610
   ];
 
   gcLayout.forEach((spec, rowIndex) => {
-    const baseZ = 23.7 + rowIndex * 0.92;
     const entries = makeMultiBlockRowPositions(
       [
         { block: 'L' as const, count: spec.l },
         { block: 'C' as const, count: spec.c },
         { block: 'R' as const, count: spec.r },
       ],
-      0.54,
-      1.1,
+      0.53,
+      1.05,
     );
 
     for (const e of entries) {
-      const z = baseZ - 0.0018 * e.x * e.x;
-      const floorY = computeBalconyDeckY(gcBalcony, z);
+      const localFrontZ = balconyFrontZAtX(gcBalcony, e.x, HALF_W);
+      const z = localFrontZ + 0.8 + rowIndex * 0.92;
+      const floorY = computeBalconyDeckY(gcBalcony, z, e.x, HALF_W);
       const sectionLabel =
         e.block === 'L'
           ? 'Grand Circle Left'
@@ -608,7 +687,7 @@ export function createSandsTheatreMbs(): VenueDefinition {
         label: `Grand Circle Row ${spec.row} Seat ${e.seatNum}`,
         pos: { x: e.x, y: floorY, z },
         isCenter: e.block === 'C',
-        isSideBox: false,
+        boxKind: 'none',
       });
     }
   });
@@ -623,7 +702,7 @@ export function createSandsTheatreMbs(): VenueDefinition {
       shortCode: 'ST',
       levelIndex: 0,
       description:
-        'Main Broadway ground-floor stalls extending from the orchestra pit back beneath the Dress Circle.',
+        'Main Broadway stalls (pit rows AA–CC, main rows A–V) flanked by private Stalls VIP Boxes 1–6.',
       seatCount: countByTier('stalls'),
     },
     {
@@ -632,7 +711,7 @@ export function createSandsTheatreMbs(): VenueDefinition {
       shortCode: 'DC',
       levelIndex: 1,
       description:
-        'Prime first elevated Broadway tier with flanking private VIP Boxes and commanding stage framing.',
+        'Curved first elevated Broadway tier flanked by private Dress Circle VIP Boxes 7 & 8.',
       seatCount: countByTier('dress-circle'),
     },
     {
@@ -641,7 +720,7 @@ export function createSandsTheatreMbs(): VenueDefinition {
       shortCode: 'GC',
       levelIndex: 2,
       description:
-        'Upper sweeping balcony tier delivering panoramic views over touring Broadway sets and choreography.',
+        'Steeply raked curved upper balcony delivering unobstructed panoramic views over touring Broadway sets.',
       seatCount: countByTier('grand-circle'),
     },
   ];
@@ -654,7 +733,8 @@ export function createSandsTheatreMbs(): VenueDefinition {
     enclosureType: 'enclosed-hall',
     architectureStyle: 'Broadway / West End 3-Tier Proscenium Theatre',
     acousticsDesigner: 'Moshe Safdie & Arup Acoustics (2010)',
-    officialUrl: 'https://www.marinabaysands.com/entertainment/sands-theatre.html',
+    officialUrl:
+      'https://www.marinabaysands.com/entertainment/sands-theatre.html',
     architecture: ARCHITECTURE_PROFILE,
     surfaceMaterials: SURFACE_MATERIALS,
     capacity: {
@@ -668,7 +748,7 @@ export function createSandsTheatreMbs(): VenueDefinition {
     balconies: BALCONIES,
     tiers,
     acousticPresets: ACOUSTIC_PRESETS,
-    defaultSeatId: 'ST-K-21',
+    defaultSeatId: 'ST-K-20',
     seats,
   };
 }

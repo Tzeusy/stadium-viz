@@ -43,16 +43,53 @@ export function toNormalizedMap2D(
   return { x: round3(nx), y: round3(ny) };
 }
 
-export function computeBalconyDeckY(balcony: BalconySpec, z: number): number {
-  const span = Math.max(0.001, balcony.rearZ - balcony.frontZ);
-  const t = Math.min(1, Math.max(0, (z - balcony.frontZ) / span));
+/**
+ * Evaluates the world Z coordinate of a balcony's front lip at horizontal position `x`,
+ * accounting for optional parabolic horseshoe/fan curvature (`frontCurveDepthM > 0`).
+ * Shared identically by venue seat builders, `proxyGeometry.ts`, and `VenueSceneBuilder.ts`.
+ */
+export function balconyFrontZAtX(
+  balcony: BalconySpec,
+  x: number,
+  venueHalfW: number,
+): number {
+  const curveDepth = balcony.frontCurveDepthM ?? 0;
+  if (curveDepth <= 0.001) return balcony.frontZ;
+  const outerX = Math.max(0.5, Math.min(venueHalfW, balcony.sideOuterX));
+  const u = Math.min(1, Math.abs(x) / outerX);
+  return balcony.frontZ - curveDepth * u * u;
+}
+
+export function computeBalconyDeckY(
+  balcony: BalconySpec,
+  z: number,
+  x = 0,
+  venueHalfW = balcony.sideOuterX,
+): number {
+  const frontZ = balconyFrontZAtX(balcony, x, venueHalfW);
+  const span = Math.max(0.001, balcony.rearZ - frontZ);
+  const t = Math.min(1, Math.max(0, (z - frontZ) / span));
   return balcony.frontY + t * (balcony.rearY - balcony.frontY);
 }
 
 /**
+ * Evaluates the exact linearly sloped floor elevation of a side gallery / wing-box
+ * balcony deck at horizontal distance `absX` from hall centerline, matching both
+ * `proxyGeometry.ts` and `VenueSceneBuilder.ts`'s sloped extruded side wedge.
+ */
+export function computeSideGalleryDeckY(
+  balcony: BalconySpec,
+  absX: number,
+): number {
+  const span = Math.max(0.001, balcony.sideOuterX - balcony.sideInnerX);
+  const t = Math.min(1, Math.max(0, (absX - balcony.sideInnerX) / span));
+  return balcony.sideFrontY + t * (balcony.sideRearY - balcony.sideFrontY);
+}
+
+/**
  * Computes exact overhang & soffit clearance matching `buildAcousticProxyMesh`
- * across one or more candidate upper balconies (supporting both rear-only and
- * wrap-around side-gallery balconies).
+ * across one or more candidate upper balconies (supporting curved rear balconies
+ * and optional side-gallery wings).
  */
 export function checkOverhangAgainstBalconies(
   upperBalconies: readonly BalconySpec[],
@@ -65,15 +102,16 @@ export function checkOverhangAgainstBalconies(
 
   for (const upper of upperBalconies) {
     const outerX = Math.min(venueHalfW, upper.sideOuterX);
+    const localFrontZ = balconyFrontZAtX(upper, pos.x, venueHalfW);
 
-    // Rear balcony underside soffit
+    // Rear balcony underside soffit (curved or straight)
     if (
-      pos.z >= upper.frontZ &&
+      pos.z >= localFrontZ &&
       pos.z <= upper.rearZ &&
       absX <= outerX
     ) {
-      const span = Math.max(0.001, upper.rearZ - upper.frontZ);
-      const t = Math.min(1, Math.max(0, (pos.z - upper.frontZ) / span));
+      const span = Math.max(0.001, upper.rearZ - localFrontZ);
+      const t = Math.min(1, Math.max(0, (pos.z - localFrontZ) / span));
       const soffitY =
         upper.soffitFrontY + t * (upper.soffitRearY - upper.soffitFrontY);
       const clearance = soffitY - eyeY;
@@ -135,9 +173,6 @@ export function makeMultiBlockRowPositions<B extends string>(
     totalSeats += b.count;
   }
   const aisleCount = nonEmpty.length - 1;
-  // Total center-to-center span from first seat to last seat:
-  // within each block of n seats there are (n-1) seat pitches; between adjacent
-  // blocks the center-to-center jump is aisleWidthM.
   const totalSpan =
     (totalSeats - nonEmpty.length) * seatPitchM + aisleCount * aisleWidthM;
 

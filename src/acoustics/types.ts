@@ -26,12 +26,16 @@ export interface AcousticTriangle {
   readonly areaM2: number;
   readonly role: AcousticSurfaceRole;
   readonly planeKey: string;
+  /** Optional Eyring surface-area weight (defaults to 1.0; 0 for enclosed under-stage floor). */
+  readonly eyringWeight?: number;
 }
 
 export interface AcousticProxyMesh {
   readonly venueId: string;
   readonly triangles: readonly AcousticTriangle[];
   readonly totalSurfaceAreaM2: number;
+  /** Physically de-duplicated surface area used for Eyring-Sabine reverberation calculations. */
+  readonly eyringSurfaceAreaM2?: number;
   readonly roleSurfaceAreasM2: Readonly<Record<AcousticSurfaceRole, number>>;
 }
 

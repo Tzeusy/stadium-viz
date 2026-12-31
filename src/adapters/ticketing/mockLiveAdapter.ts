@@ -285,18 +285,38 @@ const MOCK_EVENTS_BY_VENUE: Readonly<
 };
 
 function getWheelchairSeatIds(venue: VenueDefinition): ReadonlySet<string> {
-  // Preserve canonical Esplanade accessible row Q end-aisle seats
+  // Preserve canonical Esplanade Concert Hall accessible row Q end-aisle seats
   if (venue.id === 'esplanade-concert-hall') {
     return new Set(['FS-Q-01', 'FS-Q-36']);
   }
-  // Venue-agnostic fallback: pick first & last seats of the front center row of tier 1 (or tier 0)
-  const targetTierId = venue.tiers[1]?.id ?? venue.tiers[0]?.id;
-  if (!targetTierId) return new Set();
-  const tierSeats = venue.seats.filter((s) => s.tierId === targetTierId);
-  const firstRow = tierSeats[0]?.row;
-  const rowSeats = tierSeats
-    .filter((s) => s.row === firstRow && s.sectionId === tierSeats[0]?.sectionId)
-    .sort((a, b) => a.number - b.number);
+  // Place accessible bays on ground-level (levelIndex 0): prefer foyer-stalls if present, else tiers[0]
+  const foyerTier = venue.tiers.find(
+    (t) => t.id === 'foyer-stalls' && t.levelIndex === 0,
+  );
+  const groundTier =
+    foyerTier ??
+    venue.tiers.find((t) => t.levelIndex === 0) ??
+    venue.tiers[0];
+  if (!groundTier) return new Set();
+
+  const tierSeats = venue.seats.filter(
+    (s) => s.tierId === groundTier.id && !s.sectionId.startsWith('BX-'),
+  );
+  const candidateSeats =
+    tierSeats.length > 0
+      ? tierSeats
+      : venue.seats.filter((s) => s.tierId === groundTier.id);
+  if (candidateSeats.length === 0) return new Set();
+
+  // Prefer Row B on main ground stalls (or first row of foyer-stalls), picking outer end-aisle seats
+  const preferredRow = foyerTier
+    ? candidateSeats[0]!.row
+    : candidateSeats.some((s) => s.row === 'B')
+      ? 'B'
+      : candidateSeats[0]!.row;
+  const rowSeats = candidateSeats
+    .filter((s) => s.row === preferredRow)
+    .sort((a, b) => a.position.x - b.position.x || a.number - b.number);
   if (rowSeats.length === 0) return new Set();
   const ids = new Set<string>([rowSeats[0]!.id]);
   if (rowSeats.length > 1) {

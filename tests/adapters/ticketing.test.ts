@@ -236,6 +236,18 @@ describe('LiveSeatMapAdapter implementations', () => {
       );
       expect(wheelchairSeats.length).toBeGreaterThanOrEqual(2);
 
+      // Accessible wheelchair bays must always be located on ground-floor (levelIndex === 0) tiers
+      const tierLevelById = new Map(venue.tiers.map((t) => [t.id, t.levelIndex]));
+      const seatById = new Map(venue.seats.map((s) => [s.id, s]));
+      for (const [seatId] of wheelchairSeats) {
+        const seat = seatById.get(seatId);
+        expect(seat, `[${venue.id}] Wheelchair seat ${seatId} missing`).toBeDefined();
+        expect(
+          tierLevelById.get(seat!.tierId),
+          `[${venue.id}] Wheelchair seat ${seatId} must be on levelIndex 0`,
+        ).toBe(0);
+      }
+
       // Subscription patches must never mutate designated wheelchair seats
       const manual = createManualScheduler();
       const clock = createSteppedClock();

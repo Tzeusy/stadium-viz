@@ -164,13 +164,14 @@ function computeVenueRt60ByBand(
     venue.dimensions.hallVolumeM3 +
     venue.dimensions.reverbChamberVolumeM3 * chamberOpen * 1.45;
 
-  const S = Math.max(1, mesh.totalSurfaceAreaM2);
+  const S = Math.max(1, mesh.eyringSurfaceAreaM2 ?? mesh.totalSurfaceAreaM2);
   const rt60: number[] = [];
 
   for (let b = 0; b < BAND_COUNT; b++) {
     let weightedAbs = 0;
     for (const tri of mesh.triangles) {
-      weightedAbs += tri.areaM2 * materials[tri.role].absorption[b]!;
+      weightedAbs +=
+        tri.areaM2 * (tri.eyringWeight ?? 1) * materials[tri.role].absorption[b]!;
     }
     const alphaBar = clamp(weightedAbs / S, 0.02, 0.985);
     const eyringAbsArea = -S * Math.log(1 - alphaBar);
@@ -698,13 +699,14 @@ export function simulateSeatAcoustics(
 
   // Statistical reverberant energy per band proportional to 4 / R_room (Sabine room constant)
   // attenuated by open-sky escape and overhang shadowing
-  const S = Math.max(1, mesh.totalSurfaceAreaM2);
+  const S = Math.max(1, mesh.eyringSurfaceAreaM2 ?? mesh.totalSurfaceAreaM2);
   const tailBandEnergyArr: number[] = [];
 
   for (let b = 0; b < BAND_COUNT; b++) {
     let weightedAbs = 0;
     for (const tri of mesh.triangles) {
-      weightedAbs += tri.areaM2 * materials[tri.role].absorption[b]!;
+      weightedAbs +=
+        tri.areaM2 * (tri.eyringWeight ?? 1) * materials[tri.role].absorption[b]!;
     }
     const alphaBar = clamp(weightedAbs / S, 0.03, 0.98);
     const roomConstant = (S * alphaBar) / (1 - alphaBar);
@@ -1020,11 +1022,12 @@ export function computeVenueAcousticHeatmap(
     Math.max(0.1, rt60ByBand[2]! + rt60ByBand[3]!);
 
   const sources = getActiveSources(venue, config);
-  const S = Math.max(1, mesh.totalSurfaceAreaM2);
+  const S = Math.max(1, mesh.eyringSurfaceAreaM2 ?? mesh.totalSurfaceAreaM2);
   let midAbs = 0;
   for (const tri of mesh.triangles) {
     midAbs +=
       tri.areaM2 *
+      (tri.eyringWeight ?? 1) *
       (materials[tri.role].absorption[2]! + materials[tri.role].absorption[3]!) *
       0.5;
   }

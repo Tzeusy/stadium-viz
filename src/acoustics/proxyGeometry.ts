@@ -1,4 +1,5 @@
 import type { Vec3, VenueDefinition } from '../venues/types';
+import { balconyFrontZAtX } from '../venues/venueBuilderUtils';
 import type {
   AcousticProxyMesh,
   AcousticRuntimeConfig,
@@ -28,6 +29,7 @@ function makeTriangle(
   v2: Vec3,
   role: AcousticSurfaceRole,
   planeKey: string,
+  eyringWeight = 1,
 ): AcousticTriangle | null {
   const e1 = sub(v1, v0);
   const e2 = sub(v2, v0);
@@ -52,6 +54,7 @@ function makeTriangle(
     areaM2: 0.5 * twiceArea,
     role,
     planeKey,
+    eyringWeight,
   };
 }
 
@@ -63,9 +66,10 @@ function pushQuad(
   p3: Vec3,
   role: AcousticSurfaceRole,
   planeKey: string,
+  eyringWeight = 1,
 ): void {
-  const t1 = makeTriangle(p0, p1, p2, role, planeKey);
-  const t2 = makeTriangle(p0, p2, p3, role, planeKey);
+  const t1 = makeTriangle(p0, p1, p2, role, planeKey, eyringWeight);
+  const t2 = makeTriangle(p0, p2, p3, role, planeKey, eyringWeight);
   if (t1) triangles.push(t1);
   if (t2) triangles.push(t2);
 }
@@ -82,49 +86,197 @@ export function buildAcousticProxyMesh(
   const { widthM, minZM, maxZM, ceilingHeightM } = venue.dimensions;
   const halfW = widthM / 2;
 
-  // 1. Main auditorium floor (y = 0)
-  pushQuad(
-    triangles,
-    { x: -halfW, y: 0, z: minZM },
-    { x: halfW, y: 0, z: minZM },
-    { x: halfW, y: 0, z: maxZM },
-    { x: -halfW, y: 0, z: maxZM },
-    'floor',
-    'floor-main',
-  );
+  const stageHalfW = Math.min(halfW - 0.1, venue.stage.widthM / 2);
+  const stageFrontZ = venue.stage.frontEdgeZ;
+  const stageRearZ = stageFrontZ - venue.stage.depthM;
+  const stageY = venue.stage.heightM;
+  const isProscenium = venue.architecture.stageShape === 'proscenium';
+  const proscZ = isProscenium
+    ? Math.max(
+        minZM + 0.1,
+        Math.min(
+          maxZM - 0.1,
+          stageFrontZ - Math.min(1.5, venue.stage.depthM * 0.14),
+        ),
+      )
+    : minZM;
+  const splitAtProsc =
+    isProscenium && proscZ > minZM + 0.05 && proscZ < maxZM - 0.05;
+
+  // 1. Main auditorium floor (y = 0), split cleanly around the solid stage footprint
+  // so enclosed under-stage floor stays watertight for ray tracing without double-counting Eyring area
+  const footRearZ = Math.max(minZM, Math.min(maxZM, stageRearZ));
+  const footFrontZ = Math.max(footRearZ, Math.min(maxZM, stageFrontZ));
+
+  // Audience floor downstage of stage apron
+  if (maxZM - footFrontZ > 0.05) {
+    pushQuad(
+      triangles,
+      { x: -halfW, y: 0, z: footFrontZ },
+      { x: halfW, y: 0, z: footFrontZ },
+      { x: halfW, y: 0, z: maxZM },
+      { x: -halfW, y: 0, z: maxZM },
+      'floor',
+      'floor-main',
+      1.0,
+    );
+  }
+  // Under-stage floor footprint covered by raised stage deck (eyringWeight = 0)
+  if (footFrontZ - footRearZ > 0.05) {
+    pushQuad(
+      triangles,
+      { x: -stageHalfW, y: 0, z: footRearZ },
+      { x: stageHalfW, y: 0, z: footRearZ },
+      { x: stageHalfW, y: 0, z: footFrontZ },
+      { x: -stageHalfW, y: 0, z: footFrontZ },
+      'floor',
+      'floor-main',
+      0,
+    );
+    // Flanking left/right floor wings outside stage deck width
+    if (halfW - stageHalfW > 0.05) {
+      const wingFloorWeight = isProscenium ? 0.25 : 1.0;
+      pushQuad(
+        triangles,
+        { x: -halfW, y: 0, z: footRearZ },
+        { x: -stageHalfW, y: 0, z: footRearZ },
+        { x: -stageHalfW, y: 0, z: footFrontZ },
+        { x: -halfW, y: 0, z: footFrontZ },
+        'floor',
+        'floor-main',
+        wingFloorWeight,
+      );
+      pushQuad(
+        triangles,
+        { x: stageHalfW, y: 0, z: footRearZ },
+        { x: halfW, y: 0, z: footRearZ },
+        { x: halfW, y: 0, z: footFrontZ },
+        { x: stageHalfW, y: 0, z: footFrontZ },
+        'floor',
+        'floor-main',
+        wingFloorWeight,
+      );
+    }
+  }
+  // Upstage floor behind stage rear edge (e.g. choir stalls in concert halls, backstage in prosceniums)
+  if (footRearZ - minZM > 0.05) {
+    pushQuad(
+      triangles,
+      { x: -halfW, y: 0, z: minZM },
+      { x: halfW, y: 0, z: minZM },
+      { x: halfW, y: 0, z: footRearZ },
+      { x: -halfW, y: 0, z: footRearZ },
+      'floor',
+      'floor-main',
+      isProscenium ? 0.25 : 1.0,
+    );
+  }
 
   // 2. Ceiling / sky boundary (y = ceilingHeightM)
-  pushQuad(
-    triangles,
-    { x: -halfW, y: ceilingHeightM, z: minZM },
-    { x: -halfW, y: ceilingHeightM, z: maxZM },
-    { x: halfW, y: ceilingHeightM, z: maxZM },
-    { x: halfW, y: ceilingHeightM, z: minZM },
-    'ceiling',
-    'ceiling-main',
-  );
+  if (splitAtProsc) {
+    // Stagehouse ceiling semi-coupled through proscenium opening
+    pushQuad(
+      triangles,
+      { x: -halfW, y: ceilingHeightM, z: minZM },
+      { x: -halfW, y: ceilingHeightM, z: proscZ },
+      { x: halfW, y: ceilingHeightM, z: proscZ },
+      { x: halfW, y: ceilingHeightM, z: minZM },
+      'ceiling',
+      'ceiling-main',
+      0.25,
+    );
+    // Auditorium ceiling
+    pushQuad(
+      triangles,
+      { x: -halfW, y: ceilingHeightM, z: proscZ },
+      { x: -halfW, y: ceilingHeightM, z: maxZM },
+      { x: halfW, y: ceilingHeightM, z: maxZM },
+      { x: halfW, y: ceilingHeightM, z: proscZ },
+      'ceiling',
+      'ceiling-main',
+      1.0,
+    );
+  } else {
+    pushQuad(
+      triangles,
+      { x: -halfW, y: ceilingHeightM, z: minZM },
+      { x: -halfW, y: ceilingHeightM, z: maxZM },
+      { x: halfW, y: ceilingHeightM, z: maxZM },
+      { x: halfW, y: ceilingHeightM, z: minZM },
+      'ceiling',
+      'ceiling-main',
+      1.0,
+    );
+  }
 
   // 3. Outer enclosure walls
-  // Left wall (x = -halfW)
-  pushQuad(
-    triangles,
-    { x: -halfW, y: 0, z: minZM },
-    { x: -halfW, y: 0, z: maxZM },
-    { x: -halfW, y: ceilingHeightM, z: maxZM },
-    { x: -halfW, y: ceilingHeightM, z: minZM },
-    'walls',
-    'wall-left',
-  );
-  // Right wall (x = +halfW)
-  pushQuad(
-    triangles,
-    { x: halfW, y: 0, z: maxZM },
-    { x: halfW, y: 0, z: minZM },
-    { x: halfW, y: ceilingHeightM, z: minZM },
-    { x: halfW, y: ceilingHeightM, z: maxZM },
-    'walls',
-    'wall-right',
-  );
+  if (splitAtProsc) {
+    // Left wall split at proscenium line (stagehouse 0.25, auditorium 1.0)
+    pushQuad(
+      triangles,
+      { x: -halfW, y: 0, z: minZM },
+      { x: -halfW, y: 0, z: proscZ },
+      { x: -halfW, y: ceilingHeightM, z: proscZ },
+      { x: -halfW, y: ceilingHeightM, z: minZM },
+      'walls',
+      'wall-left',
+      0.25,
+    );
+    pushQuad(
+      triangles,
+      { x: -halfW, y: 0, z: proscZ },
+      { x: -halfW, y: 0, z: maxZM },
+      { x: -halfW, y: ceilingHeightM, z: maxZM },
+      { x: -halfW, y: ceilingHeightM, z: proscZ },
+      'walls',
+      'wall-left',
+      1.0,
+    );
+    // Right wall split at proscenium line (stagehouse 0.25, auditorium 1.0)
+    pushQuad(
+      triangles,
+      { x: halfW, y: 0, z: proscZ },
+      { x: halfW, y: 0, z: minZM },
+      { x: halfW, y: ceilingHeightM, z: minZM },
+      { x: halfW, y: ceilingHeightM, z: proscZ },
+      'walls',
+      'wall-right',
+      0.25,
+    );
+    pushQuad(
+      triangles,
+      { x: halfW, y: 0, z: maxZM },
+      { x: halfW, y: 0, z: proscZ },
+      { x: halfW, y: ceilingHeightM, z: proscZ },
+      { x: halfW, y: ceilingHeightM, z: maxZM },
+      'walls',
+      'wall-right',
+      1.0,
+    );
+  } else {
+    // Left wall (x = -halfW)
+    pushQuad(
+      triangles,
+      { x: -halfW, y: 0, z: minZM },
+      { x: -halfW, y: 0, z: maxZM },
+      { x: -halfW, y: ceilingHeightM, z: maxZM },
+      { x: -halfW, y: ceilingHeightM, z: minZM },
+      'walls',
+      'wall-left',
+      1.0,
+    );
+    // Right wall (x = +halfW)
+    pushQuad(
+      triangles,
+      { x: halfW, y: 0, z: maxZM },
+      { x: halfW, y: 0, z: minZM },
+      { x: halfW, y: ceilingHeightM, z: minZM },
+      { x: halfW, y: ceilingHeightM, z: maxZM },
+      'walls',
+      'wall-right',
+      1.0,
+    );
+  }
   // Upstage / front wall (z = minZM)
   pushQuad(
     triangles,
@@ -134,6 +286,7 @@ export function buildAcousticProxyMesh(
     { x: halfW, y: ceilingHeightM, z: minZM },
     'walls',
     'wall-upstage',
+    isProscenium ? 0.25 : 1.0,
   );
   // Rear wall (z = maxZM)
   pushQuad(
@@ -144,14 +297,10 @@ export function buildAcousticProxyMesh(
     { x: -halfW, y: ceilingHeightM, z: maxZM },
     'walls',
     'wall-rear',
+    1.0,
   );
 
   // 4. Raised stage deck
-  const stageHalfW = Math.min(halfW - 0.1, venue.stage.widthM / 2);
-  const stageFrontZ = venue.stage.frontEdgeZ;
-  const stageRearZ = stageFrontZ - venue.stage.depthM;
-  const stageY = venue.stage.heightM;
-
   pushQuad(
     triangles,
     { x: -stageHalfW, y: stageY, z: stageRearZ },
@@ -160,6 +309,7 @@ export function buildAcousticProxyMesh(
     { x: -stageHalfW, y: stageY, z: stageFrontZ },
     'stage',
     'stage-deck',
+    1.0,
   );
   // Stage front riser face
   pushQuad(
@@ -170,15 +320,16 @@ export function buildAcousticProxyMesh(
     { x: -stageHalfW, y: stageY, z: stageFrontZ },
     'stage',
     'stage-front-riser',
+    1.0,
   );
 
   // Optional proscenium arch walls flanking & framing the stagehouse opening
-  if (venue.architecture.stageShape === 'proscenium') {
-    const proscZ = stageFrontZ - Math.min(1.5, venue.stage.depthM * 0.14);
+  if (isProscenium) {
     const openHalfW = Math.min(halfW - 0.5, stageHalfW + 0.45);
+    const defaultOpenH = Math.min(11.5, Math.max(6.8, venue.stage.widthM * 0.56));
     const openTopY = Math.min(
       ceilingHeightM - 1.2,
-      stageY + Math.min(11.5, Math.max(6.8, venue.stage.widthM * 0.56)),
+      stageY + (venue.architecture.prosceniumHeightM ?? defaultOpenH),
     );
 
     if (halfW - openHalfW > 0.25) {
@@ -191,6 +342,7 @@ export function buildAcousticProxyMesh(
         { x: -halfW, y: ceilingHeightM, z: proscZ },
         'walls',
         'proscenium-wall-left',
+        0.75,
       );
       // Right proscenium splay/wing wall
       pushQuad(
@@ -201,6 +353,7 @@ export function buildAcousticProxyMesh(
         { x: openHalfW, y: ceilingHeightM, z: proscZ },
         'walls',
         'proscenium-wall-right',
+        0.75,
       );
     }
 
@@ -214,44 +367,101 @@ export function buildAcousticProxyMesh(
         { x: -openHalfW, y: ceilingHeightM, z: proscZ },
         'walls',
         'proscenium-header',
+        0.75,
       );
     }
   }
 
   // 5. Elevated balconies (underside soffits, upward seated decks, fascias, and side gallery slabs)
+  const balconySeatingWeight = isProscenium ? 0.65 : 1.0;
+  const balconySoffitWeight = isProscenium ? 0.5 : 1.0;
+
   for (const b of venue.balconies) {
     const outerX = Math.min(halfW, b.sideOuterX);
-    // Rear balcony underside soffit (reflective balcony underside)
-    pushQuad(
-      triangles,
-      { x: -outerX, y: b.soffitFrontY, z: b.frontZ },
-      { x: outerX, y: b.soffitFrontY, z: b.frontZ },
-      { x: outerX, y: b.soffitRearY, z: b.rearZ },
-      { x: -outerX, y: b.soffitRearY, z: b.rearZ },
-      'balcony',
-      `balcony-${b.tierId}-soffit`,
-    );
-    // Rear balcony top seated audience surface (absorptive seating deck)
-    pushQuad(
-      triangles,
-      { x: -outerX, y: b.frontY, z: b.frontZ },
-      { x: -outerX, y: b.rearY, z: b.rearZ },
-      { x: outerX, y: b.rearY, z: b.rearZ },
-      { x: outerX, y: b.frontY, z: b.frontZ },
-      'floor',
-      `balcony-${b.tierId}-seating`,
-    );
-    // Rear balcony front parapet / acoustic fascia
-    const fasciaTopY = b.frontY + 0.85;
-    pushQuad(
-      triangles,
-      { x: -outerX, y: b.soffitFrontY, z: b.frontZ },
-      { x: outerX, y: b.soffitFrontY, z: b.frontZ },
-      { x: outerX, y: fasciaTopY, z: b.frontZ },
-      { x: -outerX, y: fasciaTopY, z: b.frontZ },
-      'balcony',
-      `balcony-${b.tierId}-fascia`,
-    );
+    const parapetH = b.parapetHeightM ?? 0.50;
+    const sideParapetH = b.sideParapetHeightM ?? 0.42;
+    const fasciaTopY = b.frontY + parapetH;
+    const isCurved = (b.frontCurveDepthM ?? 0) > 0.01;
+
+    if (isCurved) {
+      const segments = 12;
+      const halfSeg = segments / 2;
+      for (let s = 0; s < segments; s += 1) {
+        const x0 = s === halfSeg ? 0 : -outerX + (s / segments) * (2 * outerX);
+        const x1 =
+          s + 1 === halfSeg ? 0 : -outerX + ((s + 1) / segments) * (2 * outerX);
+        const fz0 = balconyFrontZAtX(b, x0, halfW);
+        const fz1 = balconyFrontZAtX(b, x1, halfW);
+
+        // Curved rear balcony underside soffit segment
+        pushQuad(
+          triangles,
+          { x: x0, y: b.soffitFrontY, z: fz0 },
+          { x: x1, y: b.soffitFrontY, z: fz1 },
+          { x: x1, y: b.soffitRearY, z: b.rearZ },
+          { x: x0, y: b.soffitRearY, z: b.rearZ },
+          'balcony',
+          `balcony-${b.tierId}-soffit`,
+          balconySoffitWeight,
+        );
+        // Curved rear balcony top seated audience deck segment
+        pushQuad(
+          triangles,
+          { x: x0, y: b.frontY, z: fz0 },
+          { x: x0, y: b.rearY, z: b.rearZ },
+          { x: x1, y: b.rearY, z: b.rearZ },
+          { x: x1, y: b.frontY, z: fz1 },
+          'floor',
+          `balcony-${b.tierId}-seating`,
+          balconySeatingWeight,
+        );
+        // Curved rear balcony front parapet / acoustic fascia segment
+        pushQuad(
+          triangles,
+          { x: x0, y: b.soffitFrontY, z: fz0 },
+          { x: x1, y: b.soffitFrontY, z: fz1 },
+          { x: x1, y: fasciaTopY, z: fz1 },
+          { x: x0, y: fasciaTopY, z: fz0 },
+          'balcony',
+          `balcony-${b.tierId}-fascia`,
+          1.0,
+        );
+      }
+    } else {
+      // Rear balcony underside soffit (reflective balcony underside)
+      pushQuad(
+        triangles,
+        { x: -outerX, y: b.soffitFrontY, z: b.frontZ },
+        { x: outerX, y: b.soffitFrontY, z: b.frontZ },
+        { x: outerX, y: b.soffitRearY, z: b.rearZ },
+        { x: -outerX, y: b.soffitRearY, z: b.rearZ },
+        'balcony',
+        `balcony-${b.tierId}-soffit`,
+        balconySoffitWeight,
+      );
+      // Rear balcony top seated audience surface (absorptive seating deck)
+      pushQuad(
+        triangles,
+        { x: -outerX, y: b.frontY, z: b.frontZ },
+        { x: -outerX, y: b.rearY, z: b.rearZ },
+        { x: outerX, y: b.rearY, z: b.rearZ },
+        { x: outerX, y: b.frontY, z: b.frontZ },
+        'floor',
+        `balcony-${b.tierId}-seating`,
+        balconySeatingWeight,
+      );
+      // Rear balcony front parapet / acoustic fascia
+      pushQuad(
+        triangles,
+        { x: -outerX, y: b.soffitFrontY, z: b.frontZ },
+        { x: outerX, y: b.soffitFrontY, z: b.frontZ },
+        { x: outerX, y: fasciaTopY, z: b.frontZ },
+        { x: -outerX, y: fasciaTopY, z: b.frontZ },
+        'balcony',
+        `balcony-${b.tierId}-fascia`,
+        1.0,
+      );
+    }
 
     // Side gallery left & right slabs (only emitted when balcony includes side wings)
     const hasSideGalleries =
@@ -274,6 +484,7 @@ export function buildAcousticProxyMesh(
           { x: xMin, y: b.sideSoffitY, z: b.sideEndZ },
           'balcony',
           `balcony-${b.tierId}-side-${tag}`,
+          balconySoffitWeight,
         );
         pushQuad(
           triangles,
@@ -283,16 +494,18 @@ export function buildAcousticProxyMesh(
           { x: sideOutX, y: b.sideRearY, z: b.sideStartZ },
           'floor',
           `balcony-${b.tierId}-side-seating-${tag}`,
+          balconySeatingWeight,
         );
         // Side gallery inner fascia
         pushQuad(
           triangles,
           { x: innerX, y: b.sideSoffitY, z: b.sideStartZ },
           { x: innerX, y: b.sideSoffitY, z: b.sideEndZ },
-          { x: innerX, y: b.sideFrontY + 0.8, z: b.sideEndZ },
-          { x: innerX, y: b.sideFrontY + 0.8, z: b.sideStartZ },
+          { x: innerX, y: b.sideFrontY + sideParapetH, z: b.sideEndZ },
+          { x: innerX, y: b.sideFrontY + sideParapetH, z: b.sideStartZ },
           'balcony',
           `balcony-${b.tierId}-side-fascia-${tag}`,
+          1.0,
         );
       }
     }
@@ -316,6 +529,7 @@ export function buildAcousticProxyMesh(
       { x: -canopyHalfW, y: frontCanopyY, z: venue.canopy.zMaxM },
       'canopy',
       'canopy-reflector',
+      1.0,
     );
   }
 
@@ -331,8 +545,10 @@ export function buildAcousticProxyMesh(
   };
 
   let totalSurfaceAreaM2 = 0;
+  let eyringSurfaceAreaM2 = 0;
   for (const tri of triangles) {
     totalSurfaceAreaM2 += tri.areaM2;
+    eyringSurfaceAreaM2 += tri.areaM2 * (tri.eyringWeight ?? 1);
     roleSurfaceAreasM2[tri.role] += tri.areaM2;
   }
 
@@ -340,6 +556,7 @@ export function buildAcousticProxyMesh(
     venueId: venue.id,
     triangles,
     totalSurfaceAreaM2,
+    eyringSurfaceAreaM2,
     roleSurfaceAreasM2,
   };
 }

@@ -139,15 +139,17 @@ const BALCONIES: readonly BalconySpec[] = deepFreeze([
     frontZ: 36.5,
     rearZ: 54.0,
     frontY: 11.3,
-    rearY: 20.1,
+    rearY: 20.5,
     soffitFrontY: 11.0,
     soffitRearY: 15.2,
+    parapetHeightM: 0.48,
+    sideParapetHeightM: 0.4,
     sideInnerX: 26.0,
     sideOuterX: 37.0,
     sideStartZ: -6.0,
     sideEndZ: 36.5,
     sideFrontY: 11.9,
-    sideRearY: 17.6,
+    sideRearY: 20.0,
     sideSoffitY: 11.2,
   },
 ]);
@@ -630,7 +632,7 @@ export function createSingaporeIndoorStadium(): VenueDefinition {
   }
 
   // 3. UPPER BOWL (Steep elevated stands overhanging rear/outer lower bowl)
-  const upperBaseY = 12.6;
+  const upperBaseY = 12.8;
 
   // 3a. Upper Bowl Left & Right Sides (6 rows x 24 seats x 2 = 288 seats)
   const upperSideConfigs: Array<{
@@ -645,8 +647,8 @@ export function createSingaporeIndoorStadium(): VenueDefinition {
   for (const sc of upperSideConfigs) {
     for (let rowIndex = 0; rowIndex < 6; rowIndex++) {
       const row = rowLetter(rowIndex);
-      const x = sc.sign * (27.2 + rowIndex * 1.65);
-      const y = upperBaseY + rowIndex * 0.92;
+      const x = sc.sign * (27.0 + rowIndex * 1.65);
+      const y = upperBaseY + rowIndex * 1.32;
       const seatCount = 24;
       const zStart = -4.5;
       const zEnd = 34.0;
@@ -675,7 +677,7 @@ export function createSingaporeIndoorStadium(): VenueDefinition {
   for (let rowIndex = 0; rowIndex < 8; rowIndex++) {
     const row = rowLetter(rowIndex);
     const baseZ = 38.2 + rowIndex * 1.75;
-    const y = upperBaseY + rowIndex * 0.92;
+    const y = 12.6 + rowIndex * 1.05;
     const entries = makeThreeBlockRowPositions(9, 16, 9, 1.22, 1.6);
     for (const e of entries) {
       const curveZ = -0.002 * e.x * e.x;
@@ -707,11 +709,11 @@ export function createSingaporeIndoorStadium(): VenueDefinition {
   ];
 
   for (const cc of upperCornerConfigs) {
+    const upperBalcony = BALCONIES[0]!;
     for (let rowIndex = 0; rowIndex < upperCornerCounts.length; rowIndex++) {
       const row = rowLetter(rowIndex);
       const count = upperCornerCounts[rowIndex]!;
       const radius = 3.5 + rowIndex * 1.75;
-      const y = upperBaseY + rowIndex * 0.92;
       const thetaStart = (15 * Math.PI) / 180;
       const thetaEnd = (75 * Math.PI) / 180;
       const stepTheta = (thetaEnd - thetaStart) / (count - 1);
@@ -720,6 +722,32 @@ export function createSingaporeIndoorStadium(): VenueDefinition {
         const theta = thetaStart + i * stepTheta;
         const x = cc.sign * (24.0 + radius * Math.cos(theta));
         const z = 35.5 + radius * Math.sin(theta);
+        const absX = Math.abs(x);
+        const tRear = Math.max(
+          0,
+          Math.min(
+            1,
+            (z - upperBalcony.frontZ) /
+              (upperBalcony.rearZ - upperBalcony.frontZ),
+          ),
+        );
+        const rearDeckY =
+          upperBalcony.frontY +
+          tRear * (upperBalcony.rearY - upperBalcony.frontY);
+        const tSide = Math.max(
+          0,
+          Math.min(
+            1,
+            (absX - upperBalcony.sideInnerX) /
+              (upperBalcony.sideOuterX - upperBalcony.sideInnerX),
+          ),
+        );
+        const sideDeckY =
+          upperBalcony.sideFrontY +
+          tSide * (upperBalcony.sideRearY - upperBalcony.sideFrontY);
+        const onSide = absX >= upperBalcony.sideInnerX;
+        const deckY = onSide ? Math.max(rearDeckY, sideDeckY) : rearDeckY;
+        const y = deckY + 0.35;
         pushSeat({
           id: `UB-${cc.code}-${row}-${padSeatNumber(seatNum)}`,
           tierId: 'upper-bowl',

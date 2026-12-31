@@ -15,6 +15,11 @@ import type {
   VenueTierId,
   VenueTierMeta,
 } from './types';
+import {
+  checkOverhangAgainstBalconies,
+  computeBalconyDeckY,
+  computeSideGalleryDeckY,
+} from './venueBuilderUtils';
 
 const SEATED_EYE_OFFSET_M = 1.18;
 
@@ -129,48 +134,54 @@ const BALCONIES: readonly BalconySpec[] = deepFreeze([
     tierId: 'circle-1',
     frontZ: 17.2,
     rearZ: 26.2,
-    frontY: 5.8,
-    rearY: 7.6,
-    soffitFrontY: 5.4,
-    soffitRearY: 6.75,
+    frontY: 5.6,
+    rearY: 9.6,
+    soffitFrontY: 5.3,
+    soffitRearY: 7.4,
+    parapetHeightM: 0.46,
+    sideParapetHeightM: 0.38,
     sideInnerX: 11.35,
     sideOuterX: 13.7,
     sideStartZ: 0.8,
     sideEndZ: 17.4,
-    sideFrontY: 5.8,
-    sideRearY: 6.35,
-    sideSoffitY: 5.4,
+    sideFrontY: 5.6,
+    sideRearY: 7.3,
+    sideSoffitY: 5.3,
   },
   {
     tierId: 'circle-2',
     frontZ: 19.0,
     rearZ: 27.0,
-    frontY: 9.9,
-    rearY: 11.9,
-    soffitFrontY: 9.5,
-    soffitRearY: 10.9,
+    frontY: 9.7,
+    rearY: 14.6,
+    soffitFrontY: 9.4,
+    soffitRearY: 12.6,
+    parapetHeightM: 0.46,
+    sideParapetHeightM: 0.38,
     sideInnerX: 11.35,
     sideOuterX: 13.7,
     sideStartZ: 0.6,
     sideEndZ: 19.2,
-    sideFrontY: 9.9,
-    sideRearY: 10.45,
-    sideSoffitY: 9.5,
+    sideFrontY: 9.7,
+    sideRearY: 11.7,
+    sideSoffitY: 9.4,
   },
   {
     tierId: 'circle-3',
     frontZ: 20.8,
     rearZ: 27.8,
-    frontY: 14.1,
-    rearY: 16.3,
-    soffitFrontY: 13.7,
-    soffitRearY: 15.1,
+    frontY: 13.9,
+    rearY: 19.5,
+    soffitFrontY: 13.6,
+    soffitRearY: 18.0,
+    parapetHeightM: 0.46,
+    sideParapetHeightM: 0.38,
     sideInnerX: 11.35,
     sideOuterX: 13.7,
     sideStartZ: 2.0,
     sideEndZ: 21.0,
-    sideFrontY: 14.1,
-    sideRearY: 14.65,
+    sideFrontY: 14.0,
+    sideRearY: 16.6,
     sideSoffitY: 13.7,
   },
 ]);
@@ -272,61 +283,23 @@ function padSeatNumber(num: number): string {
   return num < 10 ? `0${num}` : `${num}`;
 }
 
-function checkBalconyOverhang(
-  upper: BalconySpec,
-  pos: Vec3,
-  eyeY: number,
-  allowRearOuterMargin: number,
-): { underOverhang: boolean; clearanceM: number | null } {
-  const absX = Math.abs(pos.x);
-
-  // Rear center balcony deck overhang
-  if (
-    pos.z >= upper.frontZ &&
-    pos.z <= upper.rearZ &&
-    absX <= upper.sideInnerX + allowRearOuterMargin
-  ) {
-    const t = Math.min(
-      1,
-      Math.max(0, (pos.z - upper.frontZ) / (upper.rearZ - upper.frontZ)),
-    );
-    const soffitY =
-      upper.soffitFrontY + t * (upper.soffitRearY - upper.soffitFrontY);
-    return { underOverhang: true, clearanceM: round3(soffitY - eyeY) };
-  }
-
-  // Side gallery slab overhang
-  if (
-    absX >= upper.sideInnerX &&
-    absX <= upper.sideOuterX &&
-    pos.z >= upper.sideStartZ &&
-    pos.z <= upper.sideEndZ
-  ) {
-    return {
-      underOverhang: true,
-      clearanceM: round3(upper.sideSoffitY - eyeY),
-    };
-  }
-
-  return { underOverhang: false, clearanceM: null };
-}
-
 function computeOverhangClearance(
   tierId: VenueTierId,
   pos: Vec3,
 ): { underOverhang: boolean; clearanceM: number | null } {
   const eyeY = pos.y + SEATED_EYE_OFFSET_M;
+  const halfW = DIMENSIONS.widthM / 2;
 
   if (tierId === 'foyer-stalls' || tierId === 'stalls') {
-    return checkBalconyOverhang(BALCONIES[0]!, pos, eyeY, 0.5);
+    return checkOverhangAgainstBalconies(BALCONIES, pos, eyeY, halfW);
   }
 
   if (tierId === 'circle-1') {
-    return checkBalconyOverhang(BALCONIES[1]!, pos, eyeY, 0);
+    return checkOverhangAgainstBalconies(BALCONIES.slice(1), pos, eyeY, halfW);
   }
 
   if (tierId === 'circle-2') {
-    return checkBalconyOverhang(BALCONIES[2]!, pos, eyeY, 0);
+    return checkOverhangAgainstBalconies([BALCONIES[2]!], pos, eyeY, halfW);
   }
 
   return { underOverhang: false, clearanceM: null };
@@ -674,12 +647,12 @@ export function createEsplanadeConcertHall(): VenueDefinition {
     rearRows: Array<{ row: string; l: number; c: number; r: number }>;
     sideRowACount: number;
     sideRowBCount: number;
-    rowStepY: number;
   }): void => {
-    // Rear Center block
+    const halfW = DIMENSIONS.widthM / 2;
+
+    // Rear Center block resting flush on structural balcony deck
     cfg.rearRows.forEach((spec, rowIndex) => {
-      const baseZ = cfg.balcony.frontZ + 0.65 + rowIndex * 0.95;
-      const floorY = cfg.balcony.frontY + rowIndex * cfg.rowStepY;
+      const baseZ = cfg.balcony.frontZ + 0.78 + rowIndex * 0.95;
       const entries = makeThreeBlockRowPositions(
         spec.l,
         spec.c,
@@ -688,7 +661,9 @@ export function createEsplanadeConcertHall(): VenueDefinition {
         0.95,
       );
       for (const e of entries) {
-        const curveZ = -0.004 * e.x * e.x;
+        const curveZ = -0.003 * e.x * e.x;
+        const z = baseZ + curveZ;
+        const floorY = computeBalconyDeckY(cfg.balcony, z, e.x, halfW);
         pushSeat({
           id: `${cfg.shortCode}-C-${spec.row}-${padSeatNumber(e.seatNum)}`,
           tierId: cfg.tierId,
@@ -698,7 +673,7 @@ export function createEsplanadeConcertHall(): VenueDefinition {
           rowIndex,
           number: e.seatNum,
           label: `${cfg.tierLabel} Row ${spec.row} Seat ${e.seatNum}`,
-          pos: { x: e.x, y: floorY, z: baseZ + curveZ },
+          pos: { x: e.x, y: floorY, z },
           isCenter: e.block === 'C',
           isSideGallery: false,
         });
@@ -723,8 +698,8 @@ export function createEsplanadeConcertHall(): VenueDefinition {
           row: 'A',
           rowIndex: 0,
           count: cfg.sideRowACount,
-          x: sc.sign * 11.85,
-          y: cfg.balcony.sideFrontY,
+          x: sc.sign * 12.0,
+          y: computeSideGalleryDeckY(cfg.balcony, 12.0),
           z0: zStartA,
           z1: zEndA,
         },
@@ -733,7 +708,7 @@ export function createEsplanadeConcertHall(): VenueDefinition {
           rowIndex: 1,
           count: cfg.sideRowBCount,
           x: sc.sign * 12.85,
-          y: cfg.balcony.sideRearY,
+          y: computeSideGalleryDeckY(cfg.balcony, 12.85),
           z0: zStartB,
           z1: zEndB,
         },
@@ -778,7 +753,6 @@ export function createEsplanadeConcertHall(): VenueDefinition {
     ],
     sideRowACount: 22,
     sideRowBCount: 20,
-    rowStepY: 0.4,
   });
 
   // 4. CIRCLE 2 (164 rear + 88 side = 252 seats)
@@ -796,7 +770,6 @@ export function createEsplanadeConcertHall(): VenueDefinition {
     ],
     sideRowACount: 23,
     sideRowBCount: 21,
-    rowStepY: 0.45,
   });
 
   // 5. CIRCLE 3 (154 rear + 80 side = 234 seats)
@@ -814,7 +787,6 @@ export function createEsplanadeConcertHall(): VenueDefinition {
     ],
     sideRowACount: 21,
     sideRowBCount: 19,
-    rowStepY: 0.5,
   });
 
   // 6. CHOIR STALLS / GALLERY (5 curved rows behind stage, 197 seats)

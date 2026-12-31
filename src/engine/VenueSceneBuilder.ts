@@ -12,6 +12,7 @@ import type {
   SoundSourceMode,
   VenueDefinition,
 } from '../venues/types';
+import { balconyFrontZAtX } from '../venues/venueBuilderUtils';
 import type {
   ProceduralMaterialLibrary,
   VenueMaterialSet,
@@ -801,6 +802,350 @@ function mergeNormalizedGeometries(
   return merged;
 }
 
+interface CurvedPoint3 {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+function appendIndexedStrip(
+  positions: number[],
+  uvs: number[],
+  indices: number[],
+  ringA: readonly CurvedPoint3[],
+  ringB: readonly CurvedPoint3[],
+  uvScale = 0.25,
+  flipDiagonal = false,
+): void {
+  const n = ringA.length;
+  if (n < 2 || ringB.length !== n) return;
+  const base = positions.length / 3;
+  let arcA = 0;
+  let arcB = 0;
+
+  for (let i = 0; i < n; i += 1) {
+    const a = ringA[i]!;
+    const b = ringB[i]!;
+    if (i > 0) {
+      const pa = ringA[i - 1]!;
+      const pb = ringB[i - 1]!;
+      arcA += Math.hypot(a.x - pa.x, a.y - pa.y, a.z - pa.z);
+      arcB += Math.hypot(b.x - pb.x, b.y - pb.y, b.z - pb.z);
+    }
+    const spanV = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+    positions.push(a.x, a.y, a.z, b.x, b.y, b.z);
+    uvs.push(arcA * uvScale, 0, arcB * uvScale, spanV * uvScale);
+  }
+
+  for (let i = 0; i < n - 1; i += 1) {
+    const a0 = base + i * 2;
+    const b0 = a0 + 1;
+    const a1 = a0 + 2;
+    const b1 = a0 + 3;
+    if (flipDiagonal) {
+      indices.push(a0, a1, b0, a1, b1, b0);
+    } else {
+      indices.push(a0, a1, b1, a0, b1, b0);
+    }
+  }
+}
+
+function appendIndexedQuad(
+  positions: number[],
+  uvs: number[],
+  indices: number[],
+  p0: CurvedPoint3,
+  p1: CurvedPoint3,
+  p2: CurvedPoint3,
+  p3: CurvedPoint3,
+  uvScale = 0.25,
+): void {
+  const base = positions.length / 3;
+  const uLen = Math.hypot(p1.x - p0.x, p1.y - p0.y, p1.z - p0.z) * uvScale;
+  const vLen = Math.hypot(p3.x - p0.x, p3.y - p0.y, p3.z - p0.z) * uvScale;
+  positions.push(
+    p0.x, p0.y, p0.z,
+    p1.x, p1.y, p1.z,
+    p2.x, p2.y, p2.z,
+    p3.x, p3.y, p3.z,
+  );
+  uvs.push(0, 0, uLen, 0, uLen, vLen, 0, vLen);
+  indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+}
+
+/**
+ * Builds a closed solid wedge BufferGeometry (top deck, underside soffit,
+ * curved front lip, rear wall, and left/right caps) matching `balconyFrontZAtX`
+ * and `computeBalconyDeckY` closely via a subdivided (x × z) top/soffit mesh.
+ */
+function createCurvedBalconyDeckGeometry(
+  b: BalconySpec,
+  xs: readonly number[],
+  fzs: readonly number[],
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+  const zSteps = 6;
+
+  const topGrid: CurvedPoint3[][] = [];
+  const botGrid: CurvedPoint3[][] = [];
+
+  for (let iz = 0; iz <= zSteps; iz += 1) {
+    const t = iz / zSteps;
+    const yTop = b.frontY + t * (b.rearY - b.frontY);
+    const yBot = b.soffitFrontY + t * (b.soffitRearY - b.soffitFrontY);
+    const topRow: CurvedPoint3[] = [];
+    const botRow: CurvedPoint3[] = [];
+    for (let i = 0; i < xs.length; i += 1) {
+      const x = xs[i]!;
+      const z = fzs[i]! + t * (b.rearZ - fzs[i]!);
+      topRow.push({ x, y: yTop, z });
+      botRow.push({ x, y: yBot, z });
+    }
+    topGrid.push(topRow);
+    botGrid.push(botRow);
+  }
+
+  // Outward CCW strips: top (+Y), soffit (-Y), front lip (-Z), rear wall (+Z)
+  for (let iz = 0; iz < zSteps; iz += 1) {
+    appendIndexedStrip(positions, uvs, indices, topGrid[iz + 1]!, topGrid[iz]!);
+    appendIndexedStrip(positions, uvs, indices, botGrid[iz]!, botGrid[iz + 1]!);
+  }
+  appendIndexedStrip(positions, uvs, indices, topGrid[0]!, botGrid[0]!);
+  appendIndexedStrip(positions, uvs, indices, botGrid[zSteps]!, topGrid[zSteps]!);
+
+  // Left (-X) and right (+X) closed end caps
+  const last = xs.length - 1;
+  for (let iz = 0; iz < zSteps; iz += 1) {
+    appendIndexedQuad(
+      positions,
+      uvs,
+      indices,
+      botGrid[iz]![0]!,
+      botGrid[iz + 1]![0]!,
+      topGrid[iz + 1]![0]!,
+      topGrid[iz]![0]!,
+    );
+    appendIndexedQuad(
+      positions,
+      uvs,
+      indices,
+      botGrid[iz]![last]!,
+      topGrid[iz]![last]!,
+      topGrid[iz + 1]![last]!,
+      botGrid[iz + 1]![last]!,
+    );
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/**
+ * Builds a closed curved architectural ribbon (used for curved parapet fascias
+ * and curved under-fascia LED cove strips).
+ */
+function createCurvedRibbonGeometry(
+  xs: readonly number[],
+  zFronts: readonly number[],
+  zBacks: readonly number[],
+  yBot: number,
+  yTop: number,
+): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const frontTop: CurvedPoint3[] = [];
+  const frontBot: CurvedPoint3[] = [];
+  const backTop: CurvedPoint3[] = [];
+  const backBot: CurvedPoint3[] = [];
+
+  for (let i = 0; i < xs.length; i += 1) {
+    const x = xs[i]!;
+    const zf = zFronts[i]!;
+    const zb = zBacks[i]!;
+    frontTop.push({ x, y: yTop, z: zf });
+    frontBot.push({ x, y: yBot, z: zf });
+    backTop.push({ x, y: yTop, z: zb });
+    backBot.push({ x, y: yBot, z: zb });
+  }
+
+  // Front (-Z), back (+Z), top (+Y), bottom (-Y)
+  appendIndexedStrip(positions, uvs, indices, frontTop, frontBot);
+  appendIndexedStrip(positions, uvs, indices, backBot, backTop);
+  appendIndexedStrip(positions, uvs, indices, backTop, frontTop);
+  appendIndexedStrip(positions, uvs, indices, frontBot, backBot);
+
+  const last = xs.length - 1;
+  appendIndexedQuad(
+    positions,
+    uvs,
+    indices,
+    frontBot[0]!,
+    backBot[0]!,
+    backTop[0]!,
+    frontTop[0]!,
+  );
+  appendIndexedQuad(
+    positions,
+    uvs,
+    indices,
+    frontBot[last]!,
+    frontTop[last]!,
+    backTop[last]!,
+    backBot[last]!,
+  );
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+interface OrchestraPitBounds {
+  readonly widthM: number;
+  readonly halfW: number;
+  readonly depthM: number;
+  readonly z0: number;
+  readonly z1: number;
+  readonly midZ: number;
+  readonly floorY: number;
+  readonly depthY: number;
+}
+
+/**
+ * Resolves clamped subfloor/liner orchestra pit dimensions identically for
+ * both `buildFloorAndAisles` (subfloor cutout) and `buildOrchestraPit`.
+ */
+function resolveOrchestraPitBounds(
+  venue: VenueDefinition,
+): OrchestraPitBounds | null {
+  const pit = venue.architecture.orchestraPit;
+  if (!pit || pit.depthM <= 0.1) return null;
+  const widthM = Math.min(
+    venue.dimensions.widthM - 0.4,
+    pit.widthM ?? venue.stage.widthM,
+  );
+  const z0 = venue.stage.frontEdgeZ;
+  const z1 = Math.min(
+    venue.dimensions.maxZM - 0.2,
+    z0 + Math.max(0.5, pit.depthM),
+  );
+  const depthM = z1 - z0;
+  if (widthM <= 0.2 || depthM <= 0.2) return null;
+  const floorY = Math.min(-0.35, pit.recessedY);
+  return {
+    widthM,
+    halfW: widthM / 2,
+    depthM,
+    z0,
+    z1,
+    midZ: (z0 + z1) / 2,
+    floorY,
+    depthY: -floorY,
+  };
+}
+
+/**
+ * Builds a closed stadium corner bowl deck bridging the quadrant
+ * `[sideInnerX..outerX] × [frontZ..rearZ]` seamlessly between the sloped side
+ * bowl (`sideDeck`) and rear bowl (`rearDeck`) with top `max(rearDeckY, sideDeckY)`
+ * and bottom flush on `rearDeck`'s top surface (never dipping below lower soffits).
+ */
+function createStadiumCornerDeckGeometry(
+  b: BalconySpec,
+  sign: -1 | 1,
+  outerX: number,
+): THREE.BufferGeometry {
+  const n = 6;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const xMin = sign > 0 ? b.sideInnerX : -outerX;
+  const xMax = sign > 0 ? outerX : -b.sideInnerX;
+  const zMin = b.frontZ;
+  const zMax = b.rearZ;
+  const sideSpan = Math.max(0.001, b.sideOuterX - b.sideInnerX);
+  const rearSpan = Math.max(0.001, b.rearZ - b.frontZ);
+
+  const topGrid: CurvedPoint3[][] = [];
+  const botGrid: CurvedPoint3[][] = [];
+
+  for (let iz = 0; iz <= n; iz += 1) {
+    const z = zMin + (iz / n) * (zMax - zMin);
+    const v = clamp((z - b.frontZ) / rearSpan, 0, 1);
+    const rearY = b.frontY + v * (b.rearY - b.frontY);
+    const topRow: CurvedPoint3[] = [];
+    const botRow: CurvedPoint3[] = [];
+    for (let ix = 0; ix <= n; ix += 1) {
+      const x = xMin + (ix / n) * (xMax - xMin);
+      const u = clamp((Math.abs(x) - b.sideInnerX) / sideSpan, 0, 1);
+      const sideY = b.sideFrontY + u * (b.sideRearY - b.sideFrontY);
+      topRow.push({ x, y: Math.max(rearY, sideY), z });
+      botRow.push({ x, y: rearY, z });
+    }
+    topGrid.push(topRow);
+    botGrid.push(botRow);
+  }
+
+  // Top (+Y) and bottom (-Y) strips — mirror top quad diagonal for right corner (sign > 0)
+  // so both left & right stadium corners fold strictly along the max(rearY, sideY) V-crease
+  for (let iz = 0; iz < n; iz += 1) {
+    appendIndexedStrip(
+      positions,
+      uvs,
+      indices,
+      topGrid[iz + 1]!,
+      topGrid[iz]!,
+      0.25,
+      sign > 0,
+    );
+    appendIndexedStrip(positions, uvs, indices, botGrid[iz]!, botGrid[iz + 1]!);
+  }
+
+  // Front (-Z at iz=0) and rear (+Z at iz=n) walls
+  appendIndexedStrip(positions, uvs, indices, topGrid[0]!, botGrid[0]!);
+  appendIndexedStrip(positions, uvs, indices, botGrid[n]!, topGrid[n]!);
+
+  // Left (-X at ix=0) and right (+X at ix=n) side walls
+  for (let iz = 0; iz < n; iz += 1) {
+    appendIndexedQuad(
+      positions,
+      uvs,
+      indices,
+      botGrid[iz]![0]!,
+      botGrid[iz + 1]![0]!,
+      topGrid[iz + 1]![0]!,
+      topGrid[iz]![0]!,
+    );
+    appendIndexedQuad(
+      positions,
+      uvs,
+      indices,
+      botGrid[iz]![n]!,
+      topGrid[iz]![n]!,
+      topGrid[iz + 1]![n]!,
+      botGrid[iz + 1]![n]!,
+    );
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 function createSeatedAudienceGeometries(): {
   readonly body: THREE.BufferGeometry;
   readonly head: THREE.BufferGeometry;
@@ -1309,6 +1654,8 @@ export class VenueSceneBuilder {
     const { wallTreatment } = venue.architecture;
     if (wallTreatment === 'timber-louvres') {
       this.buildTimberLouvreArchitecture(venue, parent, mats);
+    } else if (wallTreatment === 'sculpted-theatre') {
+      this.buildSculptedTheatreArchitecture(venue, parent, mats);
     } else if (wallTreatment === 'neoclassical-plaster') {
       this.buildNeoclassicalTheatreArchitecture(venue, parent, mats);
     } else if (wallTreatment === 'art-deco-fluted') {
@@ -1400,6 +1747,171 @@ export class VenueSceneBuilder {
       const beam = new THREE.Mesh(beamGeo, mats.woodAccent);
       beam.position.set(0, ceilingHeightM - 0.3, z);
       parent.add(beam);
+    }
+  }
+
+  private buildSculptedTheatreArchitecture(
+    venue: VenueDefinition,
+    parent: THREE.Group,
+    mats: VenueMaterialSet,
+  ): void {
+    const { widthM, minZM, maxZM, ceilingHeightM } = venue.dimensions;
+    const halfW = widthM / 2;
+    const depthM = maxZM - minZM;
+    const midZ = (minZM + maxZM) / 2;
+
+    const sculptedGroup = new THREE.Group();
+    sculptedGroup.name = 'SculptedTheatreArchitecture';
+    parent.add(sculptedGroup);
+
+    // Warm contoured acoustic timber base cladding along both side walls
+    const sidePanelGeo = new THREE.BoxGeometry(
+      0.18,
+      ceilingHeightM - 1.0,
+      depthM - 0.8,
+    );
+    for (const sign of [-1, 1] as const) {
+      const panel = new THREE.Mesh(sidePanelGeo, mats.wallFeature);
+      panel.position.set(sign * (halfW - 0.14), ceilingHeightM / 2, midZ);
+      panel.receiveShadow = true;
+      sculptedGroup.add(panel);
+    }
+
+    // Sweeping warm terraced acoustic wood wall ribs with organic undulating relief
+    const ribSpacing = 1.35;
+    const ribCountPerSide = Math.max(12, Math.floor((depthM - 2.4) / ribSpacing));
+    const ribGeo = new THREE.BoxGeometry(0.32, ceilingHeightM - 1.8, 0.24);
+    const ribInst = new THREE.InstancedMesh(
+      ribGeo,
+      mats.woodPrimary,
+      ribCountPerSide * 2,
+    );
+    ribInst.receiveShadow = true;
+    const dummy = new THREE.Object3D();
+    let ribIdx = 0;
+    for (const sign of [-1, 1] as const) {
+      for (let i = 0; i < ribCountPerSide; i += 1) {
+        const t = i / Math.max(1, ribCountPerSide - 1);
+        const z = minZM + 1.2 + t * (depthM - 2.4);
+        const wave = 0.65 + 0.55 * Math.sin(t * Math.PI * 3.5);
+        const depthScale = 0.8 + 0.9 * wave;
+        dummy.position.set(
+          sign * (halfW - 0.18 - depthScale * 0.14),
+          ceilingHeightM / 2,
+          z,
+        );
+        dummy.rotation.set(0, sign * Math.cos(t * Math.PI * 3.5) * 0.12, 0);
+        dummy.scale.set(depthScale, 1, 1);
+        dummy.updateMatrix();
+        ribInst.setMatrixAt(ribIdx++, dummy.matrix);
+      }
+    }
+    ribInst.instanceMatrix.needsUpdate = true;
+    sculptedGroup.add(ribInst);
+
+    // Sculpted horizontal architectural wave bands wrapping both auditorium walls
+    const bandFracs = [0.22, 0.43, 0.64, 0.83];
+    const bandSegs = Math.max(10, Math.floor((depthM - 2.0) / 3.2));
+    const segLen = (depthM - 2.0) / bandSegs;
+    const bandGeo = new THREE.BoxGeometry(0.46, 0.52, segLen * 0.96);
+    const bandInst = new THREE.InstancedMesh(
+      bandGeo,
+      mats.woodAccent,
+      bandFracs.length * bandSegs * 2,
+    );
+    bandInst.receiveShadow = true;
+    let bandIdx = 0;
+    for (const sign of [-1, 1] as const) {
+      for (let b = 0; b < bandFracs.length; b += 1) {
+        const baseY = ceilingHeightM * bandFracs[b]!;
+        for (let s = 0; s < bandSegs; s += 1) {
+          const t = (s + 0.5) / bandSegs;
+          const z = minZM + 1.0 + t * (depthM - 2.0);
+          const waveY = Math.sin(t * Math.PI * 2 + b * 0.9) * 0.42;
+          const waveX = 0.24 + 0.18 * (0.5 + 0.5 * Math.cos(t * Math.PI * 3 + b));
+          dummy.position.set(sign * (halfW - 0.18 - waveX), baseY + waveY, z);
+          dummy.rotation.set(
+            Math.cos(t * Math.PI * 2 + b * 0.9) * 0.045,
+            0,
+            sign * 0.08,
+          );
+          dummy.scale.set(0.85 + waveX, 1, 1);
+          dummy.updateMatrix();
+          bandInst.setMatrixAt(bandIdx++, dummy.matrix);
+        }
+      }
+    }
+    bandInst.instanceMatrix.needsUpdate = true;
+    sculptedGroup.add(bandInst);
+
+    // Warm indirect brass trim rails & glowing architectural light coves (no stadium floodlights)
+    const brassTrimGeo = new THREE.BoxGeometry(0.14, 0.1, depthM - 1.6);
+    const warmCoveGeo = new THREE.BoxGeometry(0.1, 0.11, depthM - 2.0);
+    for (const sign of [-1, 1] as const) {
+      for (const yFrac of [0.22, 0.64, 0.85]) {
+        const brass = new THREE.Mesh(brassTrimGeo, mats.metalRail);
+        brass.position.set(sign * (halfW - 0.52), ceilingHeightM * yFrac + 0.28, midZ);
+        sculptedGroup.add(brass);
+      }
+
+      const upperCove = new THREE.Mesh(warmCoveGeo, mats.warmEmissive);
+      upperCove.position.set(sign * (halfW - 0.56), ceilingHeightM * 0.85 - 0.08, midZ);
+      sculptedGroup.add(upperCove);
+
+      const midCove = new THREE.Mesh(warmCoveGeo, mats.aisleLed);
+      midCove.position.set(sign * (halfW - 0.56), ceilingHeightM * 0.43 - 0.28, midZ);
+      sculptedGroup.add(midCove);
+    }
+
+    // Suspended sculptural timber ceiling clouds spanning the auditorium volume
+    const cloudStartZ = Math.max(minZM + 3.0, venue.stage.frontEdgeZ - 2.0);
+    const cloudEndZ = maxZM - 3.0;
+    const cloudSpanZ = Math.max(6.0, cloudEndZ - cloudStartZ);
+    const cloudRows = Math.max(4, Math.min(8, Math.floor(cloudSpanZ / 6.5)));
+    const cloudDepth = Math.min(4.2, (cloudSpanZ / cloudRows) * 0.66);
+
+    for (let i = 0; i < cloudRows; i += 1) {
+      const t = cloudRows === 1 ? 0.5 : i / (cloudRows - 1);
+      const z = cloudStartZ + (0.08 + t * 0.84) * cloudSpanZ;
+      const archLift = Math.sin(t * Math.PI) * 0.45;
+      const cloudY = ceilingHeightM - 1.45 + archLift;
+      const cloudW = widthM * (0.76 + Math.sin(t * Math.PI) * 0.1);
+
+      const cloudGroup = new THREE.Group();
+      cloudGroup.position.set(0, cloudY, z);
+      cloudGroup.rotation.x = 0.055 - t * 0.09;
+
+      const centerCloud = new THREE.Mesh(
+        new THREE.BoxGeometry(cloudW * 0.56, 0.28, cloudDepth),
+        mats.woodPrimary,
+      );
+      cloudGroup.add(centerCloud);
+
+      for (const sign of [-1, 1] as const) {
+        const wing = new THREE.Mesh(
+          new THREE.BoxGeometry(cloudW * 0.24, 0.24, cloudDepth * 0.9),
+          mats.woodAccent,
+        );
+        wing.position.set(sign * (cloudW * 0.39), 0.18, 0);
+        wing.rotation.z = sign * 0.15;
+        cloudGroup.add(wing);
+
+        const trim = new THREE.Mesh(
+          new THREE.BoxGeometry(cloudW * 0.92, 0.07, 0.07),
+          mats.metalRail,
+        );
+        trim.position.set(0, -0.14, sign * (cloudDepth * 0.46));
+        cloudGroup.add(trim);
+      }
+
+      const uplight = new THREE.Mesh(
+        new THREE.BoxGeometry(cloudW * 0.52, 0.06, 0.12),
+        mats.warmEmissive,
+      );
+      uplight.position.set(0, 0.18, 0);
+      cloudGroup.add(uplight);
+
+      sculptedGroup.add(cloudGroup);
     }
   }
 
@@ -1836,17 +2348,48 @@ export class VenueSceneBuilder {
     mats: VenueMaterialSet,
   ): void {
     const { widthM, minZM, maxZM } = venue.dimensions;
+    const halfW = widthM / 2;
     const depthM = maxZM - minZM;
     const midZ = (minZM + maxZM) / 2;
 
-    // Base structural subfloor
-    const baseFloor = new THREE.Mesh(
-      new THREE.BoxGeometry(widthM, 0.4, depthM),
-      mats.floor,
-    );
-    baseFloor.position.set(0, -0.2, midZ);
-    baseFloor.receiveShadow = true;
-    parent.add(baseFloor);
+    // Base structural subfloor (cut cleanly around recessed orchestra pit when present)
+    const pitBounds = resolveOrchestraPitBounds(venue);
+    if (pitBounds) {
+      const { halfW: pitHalfW, z0: pitZ0, z1: pitZ1 } = pitBounds;
+
+      const addSubfloorSlab = (
+        xMin: number,
+        xMax: number,
+        zMin: number,
+        zMax: number,
+      ): void => {
+        const w = xMax - xMin;
+        const d = zMax - zMin;
+        if (w <= 0.05 || d <= 0.05) return;
+        const slab = new THREE.Mesh(
+          new THREE.BoxGeometry(w, 0.4, d),
+          mats.floor,
+        );
+        slab.name = 'SubfloorSlab';
+        slab.position.set((xMin + xMax) / 2, -0.2, (zMin + zMax) / 2);
+        slab.receiveShadow = true;
+        parent.add(slab);
+      };
+
+      addSubfloorSlab(-halfW, halfW, minZM, pitZ0);
+      addSubfloorSlab(-halfW, halfW, pitZ1, maxZM);
+      addSubfloorSlab(-halfW, -pitHalfW, pitZ0, pitZ1);
+      addSubfloorSlab(pitHalfW, halfW, pitZ0, pitZ1);
+    } else {
+      const baseFloor = new THREE.Mesh(
+        new THREE.BoxGeometry(widthM, 0.4, depthM),
+        mats.floor,
+      );
+      baseFloor.name = 'SubfloorSlab';
+      baseFloor.position.set(0, -0.2, midZ);
+      baseFloor.receiveShadow = true;
+      parent.add(baseFloor);
+    }
 
     // Build stepped/raked main floor & lower-bowl risers grouped by (sectionId, row)
     // so risers hug curved rows, never cross open floor, and stay strictly below seats
@@ -1859,6 +2402,7 @@ export class VenueSceneBuilder {
         mats.floor,
         risers.length,
       );
+      riserInst.name = 'FloorRisers';
       riserInst.receiveShadow = true;
 
       const dummy = new THREE.Object3D();
@@ -2022,9 +2566,10 @@ export class VenueSceneBuilder {
       const ceilingH = venue.dimensions.ceilingHeightM;
       const proscZ = frontEdgeZ - Math.min(1.5, depthM * 0.14);
       const openHalfW = Math.min(venueHalfW - 0.6, widthM / 2 + 0.45);
+      const defaultOpenH = Math.min(11.5, Math.max(6.8, widthM * 0.56));
       const openTopY = Math.min(
         ceilingH - 1.2,
-        heightM + Math.min(11.5, Math.max(6.8, widthM * 0.56)),
+        heightM + (venue.architecture.prosceniumHeightM ?? defaultOpenH),
       );
       const pierW = Math.max(0.5, venueHalfW - openHalfW);
       const headerH = Math.max(0.9, ceilingH - openTopY);
@@ -2144,6 +2689,11 @@ export class VenueSceneBuilder {
       }
     }
 
+    // Optional sunken orchestra pit recess immediately downstage of stage apron
+    if (venue.architecture.orchestraPit) {
+      this.buildOrchestraPit(venue, stageGroup, mats);
+    }
+
     // Grand Piano slot (visible in 'orchestra' and 'solo' modes)
     const pianoAnchor = venue.stage.soloSources[0]?.position ?? {
       x: -Math.min(1.2, widthM * 0.04),
@@ -2181,6 +2731,102 @@ export class VenueSceneBuilder {
 
     // Subtle volumetric stage spotlight shafts (toggleable via graphicsSettings)
     this.buildVolumetricSpotlights(venue, stageGroup);
+  }
+
+  private buildOrchestraPit(
+    venue: VenueDefinition,
+    parent: THREE.Group,
+    mats: VenueMaterialSet,
+  ): void {
+    const pitBounds = resolveOrchestraPitBounds(venue);
+    if (!pitBounds) return;
+
+    const pitGroup = new THREE.Group();
+    pitGroup.name = 'OrchestraPitAssembly';
+
+    const {
+      depthM: pitDepth,
+      widthM: pitWidth,
+      halfW: pitHalfW,
+      floorY: pitFloorY,
+      depthY: pitDepthY,
+      z0: pitZ0,
+      z1: pitZ1,
+      midZ: pitMidZ,
+    } = pitBounds;
+
+    // Dark sunken acoustic pit floor
+    const pitFloor = new THREE.Mesh(
+      new THREE.BoxGeometry(pitWidth + 0.24, 0.24, pitDepth + 0.24),
+      mats.shell,
+    );
+    pitFloor.position.set(0, pitFloorY - 0.12, pitMidZ);
+    pitFloor.receiveShadow = true;
+    pitGroup.add(pitFloor);
+
+    // Recessed upstage pit liner wall beneath stage apron
+    const upstageWall = new THREE.Mesh(
+      new THREE.BoxGeometry(pitWidth, pitDepthY, 0.14),
+      mats.woodAccent,
+    );
+    upstageWall.position.set(0, pitFloorY + pitDepthY / 2, pitZ0 + 0.07);
+    upstageWall.receiveShadow = true;
+    pitGroup.add(upstageWall);
+
+    // Left & right recessed pit end walls
+    const sideWallGeo = new THREE.BoxGeometry(0.14, pitDepthY, pitDepth);
+    for (const sign of [-1, 1] as const) {
+      const sideWall = new THREE.Mesh(sideWallGeo, mats.woodAccent);
+      sideWall.position.set(
+        sign * (pitHalfW - 0.07),
+        pitFloorY + pitDepthY / 2,
+        pitMidZ,
+      );
+      sideWall.receiveShadow = true;
+      pitGroup.add(sideWall);
+    }
+
+    // Recessed acoustic pit apron wall separating pit from Row A (strictly below sightlines)
+    const apronTopY = 0.38;
+    const apronH = apronTopY - pitFloorY;
+    const apronWall = new THREE.Mesh(
+      new THREE.BoxGeometry(pitWidth + 0.16, apronH, 0.16),
+      mats.woodPrimary,
+    );
+    apronWall.position.set(0, pitFloorY + apronH / 2, pitZ1 - 0.08);
+    apronWall.castShadow = true;
+    apronWall.receiveShadow = true;
+    pitGroup.add(apronWall);
+
+    // Warm recessed orchestral stand-light cove along upstage pit wall
+    const pitGlow = new THREE.Mesh(
+      new THREE.BoxGeometry(pitWidth * 0.86, 0.06, 0.08),
+      mats.aisleLed,
+    );
+    pitGlow.position.set(0, Math.min(-0.18, pitFloorY + 0.65), pitZ0 + 0.18);
+    pitGroup.add(pitGlow);
+
+    // Slim low brass conductor / pit guard rail (y = 0.55 m, strictly below front-row eye height)
+    const railY = 0.55;
+    const railBar = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.02, 0.02, pitWidth, 10),
+      mats.metalRail,
+    );
+    railBar.rotation.z = Math.PI / 2;
+    railBar.position.set(0, railY, pitZ1);
+    pitGroup.add(railBar);
+
+    const postCount = Math.max(4, Math.ceil(pitWidth / 2.2) + 1);
+    const postH = Math.max(0.08, railY - apronTopY);
+    const postGeo = new THREE.CylinderGeometry(0.014, 0.014, postH, 8);
+    for (let i = 0; i < postCount; i += 1) {
+      const u = i / (postCount - 1) - 0.5;
+      const post = new THREE.Mesh(postGeo, mats.metalRail);
+      post.position.set(u * (pitWidth - 0.16), apronTopY + postH / 2, pitZ1);
+      pitGroup.add(post);
+    }
+
+    parent.add(pitGroup);
   }
 
   private populateLineArrays(
@@ -2367,9 +3013,10 @@ export class VenueSceneBuilder {
       const curtainGroup = new THREE.Group();
       curtainGroup.name = 'ProsceniumCurtainBackdrop';
       const curtainW = Math.min(venue.stage.widthM * 0.96, widthM - 1.2);
+      const defaultCurtainH = Math.max(7.2, venue.stage.widthM * 0.56);
       const curtainH = Math.min(
         ceilingHeightM - stageH - 1.6,
-        Math.max(7.2, venue.stage.widthM * 0.56),
+        venue.architecture.prosceniumHeightM ?? defaultCurtainH,
       );
       const curtainZ = venue.stage.frontEdgeZ - venue.stage.depthM + 0.65;
 
@@ -2477,6 +3124,79 @@ export class VenueSceneBuilder {
 
     const panels = Math.max(1, panelCount);
     const spanZ = Math.max(2, zMaxM - zMinM);
+
+    if (venue.architecture.canopyStyle === 'translucent-reflectors') {
+      // Sleek frosted glass/acrylic suspended acoustic reflector panes with thin brushed-steel framing
+      const rows =
+        panels < 6
+          ? panels
+          : Math.max(
+              2,
+              Math.round(Math.sqrt((panels * spanZ) / Math.max(1, widthM))),
+            );
+      const cols = Math.max(1, Math.ceil(panels / rows));
+      const paneW = (widthM / cols) * 0.84;
+      const paneD = (spanZ / rows) * 0.78;
+      const paneT = 0.08;
+
+      const paneGeo = new THREE.BoxGeometry(paneW, paneT, paneD);
+      const rimLongGeo = new THREE.BoxGeometry(paneW + 0.04, paneT + 0.015, 0.032);
+      const rimShortGeo = new THREE.BoxGeometry(0.032, paneT + 0.015, paneD + 0.04);
+      const cableGeo = new THREE.CylinderGeometry(0.012, 0.012, 1, 6);
+
+      let placed = 0;
+      for (let r = 0; r < rows && placed < panels; r += 1) {
+        const remaining = panels - placed;
+        const rowCols = Math.min(cols, remaining);
+        const rowT = rows === 1 ? 0.5 : r / (rows - 1);
+        const z = zMinM + (0.1 + rowT * 0.8) * spanZ;
+        const rowSpanW = (rowCols / cols) * widthM;
+
+        for (let c = 0; c < rowCols; c += 1) {
+          const colU = rowCols === 1 ? 0 : (c / (rowCols - 1)) * 2 - 1;
+          const x =
+            rowCols === 1
+              ? 0
+              : -rowSpanW / 2 + ((c + 0.5) / rowCols) * rowSpanW;
+          const archY =
+            Math.sin(rowT * Math.PI) * 0.32 + (1 - Math.abs(colU)) * 0.14;
+
+          const reflectorGroup = new THREE.Group();
+          reflectorGroup.position.set(x, archY, z);
+          reflectorGroup.rotation.x = 0.05 - rowT * 0.1;
+
+          const pane = new THREE.Mesh(paneGeo, mats.translucentCanopy);
+          pane.castShadow = false;
+          reflectorGroup.add(pane);
+
+          for (const sign of [-1, 1] as const) {
+            const fbRim = new THREE.Mesh(rimLongGeo, mats.metalRail);
+            fbRim.position.set(0, 0, sign * (paneD / 2));
+            reflectorGroup.add(fbRim);
+
+            const lrRim = new THREE.Mesh(rimShortGeo, mats.metalRail);
+            lrRim.position.set(sign * (paneW / 2), 0, 0);
+            reflectorGroup.add(lrRim);
+          }
+
+          canopyRoot.add(reflectorGroup);
+
+          // Subtle paired tension cables extending up to ceiling
+          for (const sign of [-1, 1] as const) {
+            const cable = new THREE.Mesh(cableGeo, mats.metalRail);
+            cable.position.set(x + sign * (paneW * 0.38), archY, z);
+            canopyRoot.add(cable);
+            this.canopyCables.push({ mesh: cable, baseOffsetY: archY + paneT / 2 });
+          }
+
+          placed += 1;
+        }
+      }
+
+      this.updateCanopyCables();
+      return;
+    }
+
     const panelDepth = (spanZ / panels) * 0.84;
     const cableGeo = new THREE.CylinderGeometry(0.024, 0.024, 1, 6);
     const bulbGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.06, 12);
@@ -2577,101 +3297,205 @@ export class VenueSceneBuilder {
     const fullW = outerX * 2;
     const rearDepth = Math.max(0.8, b.rearZ - b.frontZ);
     const rearMidZ = (b.frontZ + b.rearZ) / 2;
-
-    // 1. Sloped rear center balcony wedge (exact top deck & underside soffit profile!)
-    const deckShape = new THREE.Shape();
-    deckShape.moveTo(b.frontZ, b.soffitFrontY);
-    deckShape.lineTo(b.rearZ, b.soffitRearY);
-    deckShape.lineTo(b.rearZ, b.rearY);
-    deckShape.lineTo(b.frontZ, b.frontY);
-    deckShape.closePath();
-
-    const deckGeo = new THREE.ExtrudeGeometry(deckShape, {
-      depth: fullW,
-      bevelEnabled: false,
-    });
-    // Map (shapeX=z, shapeY=y, extrudeZ=x) cleanly into world (x, y, z)
-    deckGeo.rotateY(-Math.PI / 2);
-    deckGeo.translate(outerX, 0, 0);
-
-    const rearDeck = new THREE.Mesh(deckGeo, mats.balconySoffit);
-    rearDeck.castShadow = true;
-    rearDeck.receiveShadow = true;
-    group.add(rearDeck);
-
-    // Sculptural beveled acoustic timber/concrete front parapet fascia
-    const fasciaH = Math.max(0.95, b.frontY - b.soffitFrontY + 0.78);
-    const fascia = new THREE.Mesh(
-      new THREE.BoxGeometry(fullW, fasciaH, 0.34),
-      mats.woodPrimary,
-    );
-    fascia.position.set(0, b.soffitFrontY + fasciaH / 2, b.frontZ - 0.08);
-    fascia.castShadow = true;
-    fascia.receiveShadow = true;
-    group.add(fascia);
-
-    // Warm architectural fascia cove LED accent strip
-    const fasciaLed = new THREE.Mesh(
-      new THREE.BoxGeometry(fullW - 0.6, 0.075, 0.08),
-      mats.aisleLed,
-    );
-    fasciaLed.position.set(0, b.soffitFrontY + 0.14, b.frontZ - 0.25);
-    group.add(fasciaLed);
-
-    // Brushed metallic safety handrail along top of rear balcony front edge
-    const railY = b.frontY + 0.96;
-    const rearRail = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.032, 0.032, fullW, 10),
-      mats.metalRail,
-    );
-    rearRail.rotation.z = Math.PI / 2;
-    rearRail.position.set(0, railY, b.frontZ - 0.06);
-    group.add(rearRail);
-
-    // 2. Side gallery balconies (left & right wings — omitted for rear-only balconies)
+    const parapetH = b.parapetHeightM ?? 0.50;
+    const sideParapetH = b.sideParapetHeightM ?? 0.42;
+    const fasciaH = Math.max(0.55, b.frontY - b.soffitFrontY + parapetH);
+    const railY = b.frontY + parapetH + 0.14;
+    const isCurved = (b.frontCurveDepthM ?? 0) > 0.01;
     const hasSideGalleries =
       b.hasSideGalleries !== false &&
       b.sideEndZ > b.sideStartZ &&
       outerX > b.sideInnerX + 0.05;
 
+    if (isCurved) {
+      // 1. Curved horseshoe / fan rear balcony subdivided across 16 smooth segments
+      const segments = 16;
+      const halfSeg = segments / 2;
+      const xs: number[] = [];
+      const fzs: number[] = [];
+      for (let i = 0; i <= segments; i += 1) {
+        const x = i === halfSeg ? 0 : -outerX + (i / segments) * fullW;
+        xs.push(x);
+        fzs.push(balconyFrontZAtX(b, x, halfW));
+      }
+
+      const rearDeck = new THREE.Mesh(
+        createCurvedBalconyDeckGeometry(b, xs, fzs),
+        mats.balconySoffit,
+      );
+      rearDeck.castShadow = true;
+      rearDeck.receiveShadow = true;
+      group.add(rearDeck);
+
+      // Clamp curved parapet fascia & handrail to ±sideInnerX when side wings join the horseshoe
+      const fasciaOuterX = hasSideGalleries
+        ? Math.min(outerX, b.sideInnerX)
+        : outerX;
+      const fXs: number[] = [];
+      const fFzs: number[] = [];
+      for (let i = 0; i <= segments; i += 1) {
+        const x =
+          i === halfSeg
+            ? 0
+            : -fasciaOuterX + (i / segments) * (fasciaOuterX * 2);
+        fXs.push(x);
+        fFzs.push(balconyFrontZAtX(b, x, halfW));
+      }
+
+      const fascia = new THREE.Mesh(
+        createCurvedRibbonGeometry(
+          fXs,
+          fFzs.map((z) => z - 0.25),
+          fFzs.map((z) => z + 0.09),
+          b.soffitFrontY,
+          b.soffitFrontY + fasciaH,
+        ),
+        mats.woodPrimary,
+      );
+      fascia.castShadow = true;
+      fascia.receiveShadow = true;
+      group.add(fascia);
+
+      const ledOuterX = Math.max(0.4, fasciaOuterX - 0.3);
+      const ledXs: number[] = [];
+      const ledFzs: number[] = [];
+      for (let i = 0; i <= segments; i += 1) {
+        const x = i === halfSeg ? 0 : -ledOuterX + (i / segments) * (ledOuterX * 2);
+        ledXs.push(x);
+        ledFzs.push(balconyFrontZAtX(b, x, halfW));
+      }
+      const fasciaLed = new THREE.Mesh(
+        createCurvedRibbonGeometry(
+          ledXs,
+          ledFzs.map((z) => z - 0.29),
+          ledFzs.map((z) => z - 0.21),
+          b.soffitFrontY + 0.14 - 0.0375,
+          b.soffitFrontY + 0.14 + 0.0375,
+        ),
+        mats.aisleLed,
+      );
+      group.add(fasciaLed);
+
+      const railCurve = new THREE.CatmullRomCurve3(
+        fXs.map((x, i) => new THREE.Vector3(x, railY, fFzs[i]! - 0.06)),
+      );
+      const rearRail = new THREE.Mesh(
+        new THREE.TubeGeometry(railCurve, 24, 0.022, 8, false),
+        mats.metalRail,
+      );
+      group.add(rearRail);
+    } else {
+      // 1. Sloped rear center balcony wedge (exact top deck & underside soffit profile!)
+      const deckShape = new THREE.Shape();
+      deckShape.moveTo(b.frontZ, b.soffitFrontY);
+      deckShape.lineTo(b.rearZ, b.soffitRearY);
+      deckShape.lineTo(b.rearZ, b.rearY);
+      deckShape.lineTo(b.frontZ, b.frontY);
+      deckShape.closePath();
+
+      const deckGeo = new THREE.ExtrudeGeometry(deckShape, {
+        depth: fullW,
+        bevelEnabled: false,
+      });
+      // Map (shapeX=z, shapeY=y, extrudeZ=x) cleanly into world (x, y, z)
+      deckGeo.rotateY(-Math.PI / 2);
+      deckGeo.translate(outerX, 0, 0);
+
+      const rearDeck = new THREE.Mesh(deckGeo, mats.balconySoffit);
+      rearDeck.castShadow = true;
+      rearDeck.receiveShadow = true;
+      group.add(rearDeck);
+
+      // Sculptural beveled acoustic timber/concrete front parapet fascia
+      const fascia = new THREE.Mesh(
+        new THREE.BoxGeometry(fullW, fasciaH, 0.34),
+        mats.woodPrimary,
+      );
+      fascia.position.set(0, b.soffitFrontY + fasciaH / 2, b.frontZ - 0.08);
+      fascia.castShadow = true;
+      fascia.receiveShadow = true;
+      group.add(fascia);
+
+      // Warm architectural fascia cove LED accent strip
+      const fasciaLed = new THREE.Mesh(
+        new THREE.BoxGeometry(fullW - 0.6, 0.075, 0.08),
+        mats.aisleLed,
+      );
+      fasciaLed.position.set(0, b.soffitFrontY + 0.14, b.frontZ - 0.25);
+      group.add(fasciaLed);
+
+      // Slim low brushed metallic safety handrail along top of rear balcony front edge
+      const rearRail = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.022, 0.022, fullW, 10),
+        mats.metalRail,
+      );
+      rearRail.rotation.z = Math.PI / 2;
+      rearRail.position.set(0, railY, b.frontZ - 0.06);
+      group.add(rearRail);
+    }
+
+    // 2. Side gallery balconies (left & right wings — omitted for rear-only balconies)
     if (hasSideGalleries) {
-      const sideW = Math.max(0.6, outerX - b.sideInnerX);
       const sideLen = Math.max(0.8, b.sideEndZ - b.sideStartZ);
       const sideMidZ = (b.sideStartZ + b.sideEndZ) / 2;
-      const sideSlabH = Math.max(0.32, b.sideFrontY - b.sideSoffitY);
-      const sideFasciaH = sideSlabH + 0.74;
+      const sideSoffitY = Math.min(b.sideSoffitY, b.sideFrontY - 0.25);
+      const tOuter = Math.min(
+        1,
+        Math.max(
+          0,
+          (outerX - b.sideInnerX) / Math.max(0.001, b.sideOuterX - b.sideInnerX),
+        ),
+      );
+      const sideTopOuterY = Math.max(
+        b.sideFrontY,
+        b.sideFrontY + tOuter * (b.sideRearY - b.sideFrontY),
+      );
+      const sideSlabH = Math.max(0.25, b.sideFrontY - sideSoffitY);
+      const sideFasciaH = sideSlabH + sideParapetH;
+      const needsCornerFill =
+        !isCurved &&
+        b.rearZ > b.frontZ + 0.5 &&
+        b.sideRearY > b.frontY + 1.5;
 
       for (const sign of [-1, 1] as const) {
-        const sideCenterX = sign * (b.sideInnerX + sideW / 2);
         const innerEdgeX = sign * b.sideInnerX;
+        const outerEdgeX = sign * outerX;
 
-        const sideSlab = new THREE.Mesh(
-          new THREE.BoxGeometry(sideW, sideSlabH, sideLen),
-          mats.balconySoffit,
-        );
-        sideSlab.position.set(
-          sideCenterX,
-          b.sideSoffitY + sideSlabH / 2,
-          sideMidZ,
-        );
-        sideSlab.castShadow = true;
-        sideSlab.receiveShadow = true;
-        group.add(sideSlab);
+        // Sloped side gallery wedge matching acoustic proxy ramp from innerEdgeX to outerEdgeX
+        const sideShape = new THREE.Shape();
+        if (sign > 0) {
+          sideShape.moveTo(innerEdgeX, sideSoffitY);
+          sideShape.lineTo(outerEdgeX, sideSoffitY);
+          sideShape.lineTo(outerEdgeX, sideTopOuterY);
+          sideShape.lineTo(innerEdgeX, b.sideFrontY);
+        } else {
+          sideShape.moveTo(outerEdgeX, sideSoffitY);
+          sideShape.lineTo(innerEdgeX, sideSoffitY);
+          sideShape.lineTo(innerEdgeX, b.sideFrontY);
+          sideShape.lineTo(outerEdgeX, sideTopOuterY);
+        }
+        sideShape.closePath();
 
-        // Stepped rear riser along outer half of side gallery
-        const stepDelta = Math.max(0, b.sideRearY - b.sideFrontY);
-        if (stepDelta > 0.05) {
-          const sideStep = new THREE.Mesh(
-            new THREE.BoxGeometry(sideW * 0.52, stepDelta, sideLen),
-            mats.floor,
+        const sideDeckGeo = new THREE.ExtrudeGeometry(sideShape, {
+          depth: sideLen,
+          bevelEnabled: false,
+        });
+        sideDeckGeo.translate(0, 0, b.sideStartZ);
+
+        const sideDeck = new THREE.Mesh(sideDeckGeo, mats.balconySoffit);
+        sideDeck.castShadow = true;
+        sideDeck.receiveShadow = true;
+        group.add(sideDeck);
+
+        // Deep wrap-around stadium corner bowl deck seamlessly joining sideDeck & rearDeck
+        if (needsCornerFill) {
+          const cornerDeck = new THREE.Mesh(
+            createStadiumCornerDeckGeometry(b, sign, outerX),
+            mats.balconySoffit,
           );
-          sideStep.position.set(
-            sign * (b.sideInnerX + sideW * 0.74),
-            b.sideFrontY + stepDelta / 2,
-            sideMidZ,
-          );
-          sideStep.receiveShadow = true;
-          group.add(sideStep);
+          cornerDeck.castShadow = true;
+          cornerDeck.receiveShadow = true;
+          group.add(cornerDeck);
         }
 
         // Sculpted inner gallery fascia
@@ -2681,7 +3505,7 @@ export class VenueSceneBuilder {
         );
         sideFascia.position.set(
           innerEdgeX,
-          b.sideSoffitY + sideFasciaH / 2,
+          sideSoffitY + sideFasciaH / 2,
           sideMidZ,
         );
         sideFascia.castShadow = true;
@@ -2694,18 +3518,22 @@ export class VenueSceneBuilder {
         );
         sideLed.position.set(
           innerEdgeX - sign * 0.15,
-          b.sideSoffitY + 0.12,
+          sideSoffitY + 0.12,
           sideMidZ,
         );
         group.add(sideLed);
 
-        // Brushed metal side gallery handrail
+        // Slim low brushed metal side gallery handrail
         const sideRail = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.03, 0.03, sideLen, 10),
+          new THREE.CylinderGeometry(0.022, 0.022, sideLen, 10),
           mats.metalRail,
         );
         sideRail.rotation.x = Math.PI / 2;
-        sideRail.position.set(innerEdgeX, b.sideFrontY + 0.92, sideMidZ);
+        sideRail.position.set(
+          innerEdgeX,
+          b.sideFrontY + sideParapetH + 0.12,
+          sideMidZ,
+        );
         group.add(sideRail);
       }
     }

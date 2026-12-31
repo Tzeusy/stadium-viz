@@ -16,6 +16,10 @@ import { createTheStarTheatre } from '../../src/venues/theStarTheatre';
 import type { AcousticPreset, VenueDefinition } from '../../src/venues/types';
 import { createVictoriaConcertHall } from '../../src/venues/victoriaConcertHall';
 import { createVictoriaTheatre } from '../../src/venues/victoriaTheatre';
+import {
+  balconyFrontZAtX,
+  computeBalconyDeckY,
+} from '../../src/venues/venueBuilderUtils';
 
 function presetToConfig(preset: AcousticPreset): AcousticRuntimeConfig {
   return {
@@ -139,35 +143,61 @@ function assertTheatreGeometryAndPhysics(venue: VenueDefinition): void {
       pushViolation(`${seat.id} unexpected overhangClearanceM when not under overhang`);
     }
 
-    // Balcony seats rest flush on their structural slab (no floating or sunken seats)
+    // Balcony seats rest flush on their structural slab (curved rear deck or side gallery)
     const b = balconyByTier.get(seat.tierId);
     if (b) {
       const absX = Math.abs(seat.position.x);
+      const localFrontZ = balconyFrontZAtX(b, seat.position.x, halfW);
       let deckY: number | null = null;
-      if (seat.position.z >= b.frontZ && seat.position.z <= b.rearZ) {
-        const t = (seat.position.z - b.frontZ) / (b.rearZ - b.frontZ);
-        deckY = b.frontY + t * (b.rearY - b.frontY);
+      if (seat.position.z >= localFrontZ - 0.05 && seat.position.z <= b.rearZ + 0.05) {
+        deckY = computeBalconyDeckY(b, seat.position.z, seat.position.x, halfW);
       }
       if (
         b.hasSideGalleries !== false &&
-        absX >= b.sideInnerX &&
-        absX <= b.sideOuterX &&
-        seat.position.z >= b.sideStartZ &&
-        seat.position.z <= b.sideEndZ
+        absX >= b.sideInnerX - 0.05 &&
+        absX <= b.sideOuterX + 0.05 &&
+        seat.position.z >= b.sideStartZ - 0.05 &&
+        seat.position.z <= b.sideEndZ + 0.05
       ) {
-        const t =
-          (absX - b.sideInnerX) / Math.max(0.001, b.sideOuterX - b.sideInnerX);
+        const t = Math.min(
+          1,
+          Math.max(
+            0,
+            (absX - b.sideInnerX) / Math.max(0.001, b.sideOuterX - b.sideInnerX),
+          ),
+        );
         const sideY = b.sideFrontY + t * (b.sideRearY - b.sideFrontY);
         deckY = deckY === null ? sideY : Math.max(deckY, sideY);
       }
       if (deckY === null) {
         pushViolation(`${seat.id} outside its balcony deck`);
       } else if (
-        seat.position.y < deckY - 0.15 ||
-        seat.position.y - deckY > 0.5
+        seat.position.y < deckY - 0.06 ||
+        seat.position.y - deckY > 0.06
       ) {
         pushViolation(
           `${seat.id} y=${seat.position.y} misaligned with deckY=${deckY.toFixed(2)}`,
+        );
+      }
+    }
+
+    // No seat footprint may overlap or clip an open recessed orchestra pit cutout, apron wall, or rail
+    const pit = venue.architecture.orchestraPit;
+    if (pit && pit.depthM > 0.1) {
+      const pitHalfW =
+        Math.min(venue.dimensions.widthM - 0.4, pit.widthM ?? venue.stage.widthM) / 2;
+      const pitZ0 = venue.stage.frontEdgeZ;
+      const pitZ1 = Math.min(
+        venue.dimensions.maxZM - 0.2,
+        pitZ0 + Math.max(0.5, pit.depthM),
+      );
+      if (
+        Math.abs(seat.position.x) <= pitHalfW + 0.26 &&
+        seat.position.z >= pitZ0 - 0.26 &&
+        seat.position.z <= pitZ1 + 0.34
+      ) {
+        pushViolation(
+          `${seat.id} overlaps orchestra pit cutout/rail (x=${seat.position.x.toFixed(2)}, z=${seat.position.z.toFixed(2)}, pitZ=[${pitZ0.toFixed(2)},${pitZ1.toFixed(2)}])`,
         );
       }
     }
@@ -216,11 +246,17 @@ function assertTheatreGeometryAndPhysics(venue: VenueDefinition): void {
   assertNoSeatOverlaps(venue, 0.45);
 
   // Upward 3D ray against canopy-free proxy mesh must agree 100% with
-  // seat.sightline.underOverhang for every single seat (no canopy skips), AND
-  // every rear-center balcony seat must clear its own parapet fascia to stage focus.
+  // seat.sightline.underOverhang for every single seat, AND every seat across
+  // all tiers (including side boxes/wings) must clear balconies, proscenium,
+  // and orchestra pit walls to BOTH stage.focusPoint and stage front edge.
   const cfg = presetToConfig(venue.acousticPresets[0]!);
   const mesh = buildAcousticProxyMesh(venue, { ...cfg, canopyHeightM: null });
   const focus = venue.stage.focusPoint;
+  const frontEdge = {
+    x: 0,
+    y: venue.stage.heightM + 0.1,
+    z: venue.stage.frontEdgeZ - 0.5,
+  };
 
   for (const seat of venue.seats) {
     const upHit = intersectRayMesh(
@@ -236,22 +272,77 @@ function assertTheatreGeometryAndPhysics(venue: VenueDefinition): void {
       );
     }
 
-    const balcony = balconyByTier.get(seat.tierId);
-    if (balcony && seat.position.z >= balcony.frontZ) {
-      const dx = focus.x - seat.eyePosition.x;
-      const dy = focus.y - seat.eyePosition.y;
-      const dz = focus.z - seat.eyePosition.z;
+    for (const [label, target] of [
+      ['focus', focus],
+      ['stage-edge', frontEdge],
+    ] as const) {
+      const dx = target.x - seat.eyePosition.x;
+      const dy = target.y - seat.eyePosition.y;
+      const dz = target.z - seat.eyePosition.z;
       const dist = Math.hypot(dx, dy, dz);
       const sightHit = intersectRayMesh(
         seat.eyePosition,
         { x: dx / dist, y: dy / dist, z: dz / dist },
-        dist - 0.1,
+        dist - 0.15,
         mesh,
       );
-      if (sightHit && sightHit.role === 'balcony') {
-        const hitPlane = mesh.triangles[sightHit.triIndex]?.planeKey ?? 'balcony';
+      if (sightHit) {
+        const hitPlane = mesh.triangles[sightHit.triIndex]?.planeKey ?? '';
+        if (sightHit.role === 'balcony' || hitPlane.startsWith('proscenium-')) {
+          pushViolation(
+            `${seat.id} ${label} sightline blocked by ${hitPlane} at t=${sightHit.t.toFixed(2)}m`,
+          );
+        }
+      }
+    }
+  }
+
+  // ISO sightline C-value check across every seating section & tier
+  const rowsBySection = new Map<string, Map<string, VenueDefinition['seats'][number][]>>();
+  for (const seat of venue.seats) {
+    let rowMap = rowsBySection.get(seat.sectionId);
+    if (!rowMap) {
+      rowMap = new Map();
+      rowsBySection.set(seat.sectionId, rowMap);
+    }
+    let bucket = rowMap.get(seat.row);
+    if (!bucket) {
+      bucket = [];
+      rowMap.set(seat.row, bucket);
+    }
+    bucket.push(seat);
+  }
+  for (const [sectionId, rowMap] of rowsBySection) {
+    const rows = [...rowMap.values()]
+      .map((arr) => {
+        const mid = arr[Math.floor(arr.length / 2)]!;
+        return {
+          row: mid.row,
+          eyeY: mid.eyePosition.y,
+          dF: Math.hypot(mid.eyePosition.x - focus.x, mid.eyePosition.z - focus.z),
+          dE: Math.hypot(mid.eyePosition.x - frontEdge.x, mid.eyePosition.z - frontEdge.z),
+        };
+      })
+      .sort((a, b) => a.dF - b.dF);
+    for (let i = 1; i < rows.length; i += 1) {
+      const cur = rows[i]!;
+      const prev = rows[i - 1]!;
+      if (cur.dF - prev.dF < 0.25) continue;
+      const cFocusMm =
+        ((cur.eyeY - focus.y) * (prev.dF / cur.dF) - (prev.eyeY - focus.y)) *
+        1000;
+      const cEdgeMm =
+        ((cur.eyeY - frontEdge.y) * (prev.dE / cur.dE) -
+          (prev.eyeY - frontEdge.y)) *
+        1000;
+      if (cFocusMm < 65) {
         pushViolation(
-          `${seat.id} rear balcony sightline blocked by ${hitPlane} at t=${sightHit.t.toFixed(2)}m`,
+          `${sectionId} ${prev.row}->${cur.row} low focus C-value=${cFocusMm.toFixed(1)}mm`,
+        );
+      }
+      if (cEdgeMm < 20) {
+        pushViolation(
+          `${sectionId} ${prev.row}->${cur.row} low stage-edge C-value=${cEdgeMm.toFixed(1)}mm`,
         );
       }
     }
@@ -267,7 +358,7 @@ describe('Singapore theatres venue suite (6 exact-capacity venues)', () => {
 
     const expectedTotals: Record<string, number> = {
       'esplanade-concert-hall': 1825,
-      'esplanade-theatre': 1950,
+      'esplanade-theatre': 1948,
       'victoria-concert-hall': 673,
       'victoria-theatre': 614,
       'the-star-theatre': 5142,
@@ -290,7 +381,7 @@ describe('Singapore theatres venue suite (6 exact-capacity venues)', () => {
     }
   });
 
-  it('Victoria Concert Hall models exact 673 seats (538 Stalls + 135 Circle), Klais organ, canopy, and rear-only Circle', () => {
+  it('Victoria Concert Hall models exact 673 seats (538 Stalls A-W + 135 Circle A-E), Klais organ, translucent reflectors, and rear-only Circle', () => {
     const first = createVictoriaConcertHall();
     const second = createVictoriaConcertHall();
     expect(first).toEqual(second);
@@ -300,11 +391,23 @@ describe('Singapore theatres venue suite (6 exact-capacity venues)', () => {
       ['stalls', 538],
       ['circle', 135],
     ]);
+    expect(first.dimensions.hallVolumeM3).toBe(9600);
     expect(first.architecture.wallTreatment).toBe('neoclassical-plaster');
     expect(first.architecture.stageShape).toBe('rectangular');
     expect(first.architecture.rearStageFeature).toBe('pipe-organ');
+    expect(first.architecture.canopyStyle).toBe('translucent-reflectors');
     expect(first.canopy).not.toBeNull();
     expect(first.balconies[0]!.hasSideGalleries).toBe(false);
+
+    // 23 stalls rows (A-W) and 5 rear Circle rows (A-E) at authentic <1.1m pitch
+    const stallsRows = new Set(
+      first.seats.filter((s) => s.tierId === 'stalls').map((s) => s.row),
+    );
+    expect(stallsRows.size).toBe(23);
+    expect(stallsRows.has('W')).toBe(true);
+    const circleA = first.seats.find((s) => s.tierId === 'circle' && s.row === 'A')!;
+    const circleB = first.seats.find((s) => s.tierId === 'circle' && s.row === 'B')!;
+    expect(circleB.position.z - circleA.position.z).toBeLessThan(1.1);
 
     assertTheatreGeometryAndPhysics(first);
 
@@ -319,7 +422,7 @@ describe('Singapore theatres venue suite (6 exact-capacity venues)', () => {
     );
   });
 
-  it('The Star Theatre models exact 5,142 seats (1,903 Stalls + 1,812 C1 + 1,427 C2), proscenium, and rear-only balconies', () => {
+  it('The Star Theatre models exact 5,142 seats (Stalls A-F, Circle 1 G-N + Box A-D, Circle 2 P-V), sculpted horseshoe, and <58m max throw', () => {
     const first = createTheStarTheatre();
     const second = createTheStarTheatre();
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
@@ -330,15 +433,27 @@ describe('Singapore theatres venue suite (6 exact-capacity venues)', () => {
       ['circle-1', 1812],
       ['circle-2', 1427],
     ]);
+    expect(first.dimensions.hallVolumeM3).toBe(56000);
+    expect(first.architecture.wallTreatment).toBe('sculpted-theatre');
     expect(first.architecture.stageShape).toBe('proscenium');
     expect(first.architecture.rearStageFeature).toBe('led-wall');
-    expect(first.balconies.every((b) => b.hasSideGalleries === false)).toBe(true);
+    expect(first.balconies[0]!.hasSideGalleries).toBe(true);
+    expect(first.balconies[1]!.hasSideGalleries).toBe(false);
+    expect((first.balconies[0]!.frontCurveDepthM ?? 0)).toBeGreaterThan(3.0);
+    expect((first.balconies[1]!.frontCurveDepthM ?? 0)).toBeGreaterThan(3.0);
 
-    // Authentic intimate horseshoe max throw (~56-62 m from stage focus)
+    // Authentic sections: Stalls A-F, Circle 1 G-N + Wing Boxes BX-A..D (48), Circle 2 P-V
+    const boxSeats = first.seats.filter((s) => s.sectionId.startsWith('BX-'));
+    expect(boxSeats.length).toBe(48);
+    expect(first.seats.some((s) => s.sectionId === 'ST-A')).toBe(true);
+    expect(first.seats.some((s) => s.sectionId === 'C1-G')).toBe(true);
+    expect(first.seats.some((s) => s.sectionId === 'C2-P')).toBe(true);
+
+    // Authentic intimate horseshoe max throw (<58 m from stage focus)
     const maxDist = Math.max(
       ...first.seats.map((s) => s.sightline.distanceToStageM),
     );
-    expect(maxDist).toBeLessThan(65);
+    expect(maxDist).toBeLessThan(58);
 
     assertTheatreGeometryAndPhysics(first);
 
@@ -352,7 +467,7 @@ describe('Singapore theatres venue suite (6 exact-capacity venues)', () => {
     expect(mesh.triangles.some((t) => t.planeKey === 'proscenium-header')).toBe(
       true,
     );
-    expect(mesh.triangles.some((t) => t.planeKey.includes('-side-'))).toBe(false);
+    expect(mesh.eyringSurfaceAreaM2).toBeLessThan(mesh.totalSurfaceAreaM2);
 
     // Full 5,142-seat analytical heatmap completes cleanly and scores every seat
     const heatmap = computeVenueAcousticHeatmap(
@@ -363,19 +478,26 @@ describe('Singapore theatres venue suite (6 exact-capacity venues)', () => {
     expect(heatmap.maxScore).toBeGreaterThan(heatmap.minScore);
   });
 
-  it('Esplanade Theatre models exact 1,950 seats across 4 European horseshoe levels with proscenium arch', () => {
+  it('Esplanade Theatre models exact 1,948 seats across Stalls, Foyer Stalls, and 3 curved horseshoe Circles with orchestra pit and 14m proscenium', () => {
     const venue = createEsplanadeTheatre();
-    expect(venue.capacity.total).toBe(1950);
+    expect(venue.capacity.total).toBe(1948);
     expect(venue.tiers.map((t) => [t.id, t.seatCount])).toEqual([
-      ['stalls', 786],
+      ['stalls', 578],
+      ['foyer-stalls', 208],
       ['circle-1', 424],
-      ['circle-2', 396],
+      ['circle-2', 394],
       ['circle-3', 344],
     ]);
+    expect(venue.dimensions.hallVolumeM3).toBe(16500);
     expect(venue.architecture.stageShape).toBe('proscenium');
     expect(venue.architecture.rearStageFeature).toBe('proscenium-curtain');
+    expect(venue.architecture.prosceniumHeightM).toBe(14);
+    expect(venue.architecture.orchestraPit).toBeDefined();
     expect(venue.balconies.length).toBe(3);
     expect(venue.balconies.every((b) => b.hasSideGalleries === true)).toBe(true);
+    expect(venue.balconies.every((b) => (b.frontCurveDepthM ?? 0) > 1.5)).toBe(
+      true,
+    );
 
     assertTheatreGeometryAndPhysics(venue);
 
@@ -386,12 +508,15 @@ describe('Singapore theatres venue suite (6 exact-capacity venues)', () => {
     expect(mesh.triangles.some((t) => t.planeKey === 'proscenium-header')).toBe(
       true,
     );
+    expect(venue.architecture.orchestraPit!.depthM).toBeGreaterThan(2.0);
+    expect(venue.architecture.orchestraPit!.recessedY).toBeLessThan(0);
     expect(
       mesh.triangles.some((t) => t.planeKey === 'balcony-circle-1-side-left'),
     ).toBe(true);
+    expect(mesh.eyringSurfaceAreaM2).toBeLessThan(mesh.totalSurfaceAreaM2);
   });
 
-  it('Sands Theatre MBS models exact 2,155 seats (Stalls + Dress Circle VIP boxes + rear-only Grand Circle)', () => {
+  it('Sands Theatre MBS models exact 2,155 seats (Stalls + VIP Boxes 1-6, curved Dress Circle + Boxes 7-8, curved rear-only Grand Circle) with orchestra pit', () => {
     const venue = createSandsTheatreMbs();
     expect(venue.capacity.total).toBe(2155);
     expect(venue.tiers.map((t) => [t.id, t.seatCount])).toEqual([
@@ -399,9 +524,24 @@ describe('Singapore theatres venue suite (6 exact-capacity venues)', () => {
       ['dress-circle', 562],
       ['grand-circle', 610],
     ]);
+    expect(venue.dimensions.hallVolumeM3).toBe(21500);
     expect(venue.architecture.stageShape).toBe('proscenium');
+    expect(venue.architecture.prosceniumHeightM).toBe(12);
+    expect(venue.architecture.orchestraPit).toBeDefined();
     expect(venue.balconies[0]!.hasSideGalleries).toBe(true);
     expect(venue.balconies[1]!.hasSideGalleries).toBe(false);
+    expect(venue.balconies.every((b) => (b.frontCurveDepthM ?? 0) > 1.5)).toBe(
+      true,
+    );
+    // Stalls VIP Boxes 1-6 (36 seats) + Dress Circle VIP Boxes 7-8 (32 seats)
+    expect(
+      venue.seats.filter((s) => s.sectionId === 'BX-L' || s.sectionId === 'BX-R')
+        .length,
+    ).toBe(36);
+    expect(
+      venue.seats.filter((s) => s.sectionId === 'DC-L' || s.sectionId === 'DC-R')
+        .length,
+    ).toBe(32);
 
     assertTheatreGeometryAndPhysics(venue);
 
@@ -415,30 +555,47 @@ describe('Singapore theatres venue suite (6 exact-capacity venues)', () => {
     expect(
       mesh.triangles.some((t) => t.planeKey.startsWith('balcony-grand-circle-side-')),
     ).toBe(false);
+    expect(venue.architecture.orchestraPit!.depthM).toBeGreaterThan(2.0);
+    expect(venue.architecture.orchestraPit!.recessedY).toBeLessThan(0);
   });
 
-  it('Victoria Theatre (614 seats) and Capitol Theatre (977 seats) satisfy exact capacity, architecture, and geometry invariants', () => {
+  it('Victoria Theatre (614 seats incl. pit rows PA-PD) and Capitol Theatre (977 seats, Dress Circle) satisfy exact capacity, architecture, and geometry invariants', () => {
     const vt = createVictoriaTheatre();
     expect(vt.capacity.total).toBe(614);
     expect(vt.tiers.map((t) => [t.id, t.seatCount])).toEqual([
       ['stalls', 380],
       ['circle', 234],
     ]);
+    expect(vt.dimensions.hallVolumeM3).toBe(6400);
+    expect(vt.stage.widthM).toBe(10);
+    expect(vt.stage.depthM).toBe(15);
+    expect(vt.architecture.prosceniumHeightM).toBe(8.2);
+    // Raised hydraulic pit lift supports rows PA-PD with no open subfloor pit hole
+    expect(vt.architecture.orchestraPit).toBeUndefined();
     expect(vt.architecture.wallTreatment).toBe('neoclassical-plaster');
     expect(vt.architecture.stageShape).toBe('proscenium');
     expect(vt.architecture.rearStageFeature).toBe('proscenium-curtain');
+    // Removable pit-lift rows PA(14), PB(19), PC(22), PD(23) = 78 seats
+    const pitRows = vt.seats.filter((s) =>
+      ['PA', 'PB', 'PC', 'PD'].includes(s.row),
+    );
+    expect(pitRows.length).toBe(78);
     assertTheatreGeometryAndPhysics(vt);
 
     const cap = createCapitolTheatre();
     expect(cap.capacity.total).toBe(977);
     expect(cap.tiers.map((t) => [t.id, t.seatCount])).toEqual([
       ['stalls', 625],
-      ['circle', 352],
+      ['dress-circle', 352],
     ]);
+    expect(cap.dimensions.widthM).toBeGreaterThanOrEqual(30);
+    expect(cap.dimensions.hallVolumeM3).toBe(12000);
+    expect(cap.architecture.prosceniumHeightM).toBe(9.5);
     expect(cap.architecture.wallTreatment).toBe('art-deco-fluted');
     expect(cap.architecture.stageShape).toBe('proscenium');
     expect(cap.architecture.rearStageFeature).toBe('proscenium-curtain');
     expect(cap.balconies[0]!.hasSideGalleries).toBe(false);
+    expect((cap.balconies[0]!.frontCurveDepthM ?? 0)).toBeGreaterThan(1.0);
     assertTheatreGeometryAndPhysics(cap);
   });
 

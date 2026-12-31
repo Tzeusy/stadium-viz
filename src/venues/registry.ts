@@ -34,7 +34,7 @@ const VENUE_FACTORIES: ReadonlyArray<{
       name: 'Esplanade Theatre',
       city: 'Singapore',
       country: 'Singapore',
-      totalSeats: 1950,
+      totalSeats: 1948,
       architectureStyle: '4-Level European Horseshoe Opera & Lyric Theatre',
       acousticsDesigner: 'Artec Consultants & DP Architects (2002)',
       officialUrl: 'https://www.esplanade.com/venues-and-spaces/theatre',

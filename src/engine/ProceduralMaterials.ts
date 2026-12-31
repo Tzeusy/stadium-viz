@@ -17,6 +17,7 @@ export interface VenueMaterialSet {
   readonly woodAccent: THREE.MeshStandardMaterial;
   readonly balconySoffit: THREE.MeshStandardMaterial;
   readonly canopyPanel: THREE.MeshStandardMaterial;
+  readonly translucentCanopy: THREE.MeshStandardMaterial;
   readonly metalRail: THREE.MeshStandardMaterial;
   readonly darkSteel: THREE.MeshStandardMaterial;
   readonly organPipe: THREE.MeshStandardMaterial;
@@ -545,17 +546,20 @@ export class ProceduralMaterialLibrary {
   ): VenueMaterialSet {
     const { palette, wallTreatment } = architecture;
     const isTimberHall = wallTreatment === 'timber-louvres';
+    const isSculptedTheatre = wallTreatment === 'sculpted-theatre';
     const isPlasterHall =
       wallTreatment === 'neoclassical-plaster' ||
       wallTreatment === 'art-deco-fluted';
-    const isWarmHall = isTimberHall || isPlasterHall;
+    const isWarmHall = isTimberHall || isPlasterHall || isSculptedTheatre;
     const isConcreteBowl = wallTreatment === 'concrete-bowl';
 
     const wallTex = isTimberHall
       ? this.timberLouvrePair
-      : isPlasterHall
-        ? this.plasterPair
-        : this.concretePair;
+      : isSculptedTheatre
+        ? this.woodGrainPair
+        : isPlasterHall
+          ? this.plasterPair
+          : this.concretePair;
     const woodTex = isConcreteBowl
       ? this.concretePair
       : isPlasterHall
@@ -576,9 +580,21 @@ export class ProceduralMaterialLibrary {
       color: new THREE.Color(palette.woodPrimaryHex),
       map: wallTex.map,
       bumpMap: wallTex.bumpMap,
-      bumpScale: isTimberHall ? 0.14 : isPlasterHall ? 0.06 : 0.08,
+      bumpScale: isTimberHall
+        ? 0.14
+        : isSculptedTheatre
+          ? 0.08
+          : isPlasterHall
+            ? 0.06
+            : 0.08,
       roughnessMap: wallTex.roughnessMap,
-      roughness: isTimberHall ? 0.56 : isPlasterHall ? 0.64 : 0.72,
+      roughness: isTimberHall
+        ? 0.56
+        : isSculptedTheatre
+          ? 0.52
+          : isPlasterHall
+            ? 0.64
+            : 0.72,
       metalness: isWarmHall ? 0.04 : 0.18,
     });
 
@@ -655,6 +671,15 @@ export class ProceduralMaterialLibrary {
       bumpScale: 0.03,
       roughness: 0.38,
       metalness: 0.08,
+    });
+
+    const translucentCanopy = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#eef3f7'),
+      roughness: 0.18,
+      metalness: 0.08,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
     });
 
     const metalRail = new THREE.MeshStandardMaterial({
@@ -773,6 +798,7 @@ export class ProceduralMaterialLibrary {
       woodAccent,
       balconySoffit,
       canopyPanel,
+      translucentCanopy,
       metalRail,
       darkSteel,
       organPipe,
@@ -797,6 +823,7 @@ export class ProceduralMaterialLibrary {
       woodAccent,
       balconySoffit,
       canopyPanel,
+      translucentCanopy,
       metalRail,
       darkSteel,
       organPipe,
