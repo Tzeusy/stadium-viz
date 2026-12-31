@@ -76,10 +76,13 @@ export class SpatialAudioEngine {
   private playGeneration = 0;
 
   private activeSources: AudioBufferSourceNode[] = [];
+  private activeSplitters: ChannelSplitterNode[] = [];
   private stemBuffers: ActiveStemBuffer[] = [];
   private channels = new Map<string, DualConvolverChannel>();
   private trackInfo: LoadedTrackInfo | null = null;
+  private isTrueStereoMode = false;
 
+  private bypassDryGain: GainNode | null = null;
   private headPanner: StereoPannerNode | null = null;
   private masterGain: GainNode | null = null;
   private analyser: AnalyserNode | null = null;
@@ -91,7 +94,9 @@ export class SpatialAudioEngine {
   private durationSec = 0;
   private bypassHall = false;
   private volume = 0.85;
-  private wetMix = 0.92;
+  // 100% physical convolved RIR when In-Seat is active (the RIR already contains direct sound;
+  // mixing undelayed 0 ms dry signal with a 12 ms RIR direct spike would introduce comb filtering)
+  private wetMix = 1.0;
 
   private pendingSingleRir: SynthesizedRir | null = null;
   private pendingStemRirs: Readonly<Record<string, SynthesizedRir>> | null = null;
@@ -127,17 +132,22 @@ export class SpatialAudioEngine {
     if (this.ctx) return this.ctx;
 
     const ctx = this.contextFactory();
+    const bypassDryGain = ctx.createGain();
+    bypassDryGain.gain.value = 0;
     const headPanner = ctx.createStereoPanner();
     const masterGain = ctx.createGain();
+    masterGain.gain.value = this.volume;
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 256;
     analyser.smoothingTimeConstant = 0.82;
 
+    bypassDryGain.connect(headPanner);
     headPanner.connect(masterGain);
     masterGain.connect(analyser);
     analyser.connect(ctx.destination);
 
     this.ctx = ctx;
+    this.bypassDryGain = bypassDryGain;
     this.headPanner = headPanner;
     this.masterGain = masterGain;
     this.analyser = analyser;
@@ -173,6 +183,13 @@ export class SpatialAudioEngine {
 
     gainA.gain.value = 1;
     gainB.gain.value = 0;
+    // Initialize dry/wet gains immediately so newly created channels never emit a 90 ms dry-bleed onset
+    dryGain.gain.value = this.isTrueStereoMode
+      ? 0.0
+      : this.bypassHall
+        ? 1.0
+        : 1.0 - this.wetMix;
+    wetGain.gain.value = this.bypassHall ? 0.0 : this.wetMix;
 
     const channel: DualConvolverChannel = {
       stemId,
@@ -297,6 +314,7 @@ export class SpatialAudioEngine {
 
     const wasPlaying = this.isPlaying;
     this.stopSources();
+    this.isTrueStereoMode = false;
 
     // Scale per-stem gain gently so multi-stem sums stay well below clipping
     const stemGain = 1 / Math.sqrt(Math.max(1, synth.stems.length));
@@ -311,6 +329,7 @@ export class SpatialAudioEngine {
     });
 
     this.resetChannels(synth.stems.map((s) => s.stemId));
+    this.applyMixAndVolume();
     this.durationSec = synth.meta.durationSec;
     this.pausedOffsetSec = 0;
     this.trackInfo = {
@@ -412,8 +431,7 @@ export class SpatialAudioEngine {
 
     const wasPlaying = this.isPlaying;
     this.stopSources();
-    this.stemBuffers = [{ stemId: 'main', buffer: decoded }];
-    this.resetChannels(['main']);
+    this.configureSingleBufferChannels(ctx, decoded);
     this.durationSec = decoded.duration;
     this.pausedOffsetSec = 0;
     this.trackInfo = {
@@ -426,7 +444,9 @@ export class SpatialAudioEngine {
       stemCount: 1,
     };
 
-    if (this.pendingSingleRir) {
+    if (this.isTrueStereoMode && this.pendingStemRirs) {
+      this.applyStemRirs(this.pendingStemRirs);
+    } else if (this.pendingSingleRir) {
       this.applyRir(this.pendingSingleRir);
     }
 
@@ -434,6 +454,30 @@ export class SpatialAudioEngine {
       this.play().catch(() => {});
     }
     return this.trackInfo;
+  }
+
+  private configureSingleBufferChannels(
+    ctx: AudioContext,
+    buffer: AudioBuffer,
+  ): void {
+    const canTrueStereo =
+      buffer.numberOfChannels >= 2 &&
+      typeof ctx.createChannelSplitter === 'function';
+    this.isTrueStereoMode = canTrueStereo;
+    this.stemBuffers = [{ stemId: 'main', buffer }];
+    if (canTrueStereo) {
+      this.resetChannels(['stereo-l', 'stereo-r']);
+      const chL = this.channels.get('stereo-l');
+      const chR = this.channels.get('stereo-r');
+      // Equal-power -3 dB per stereo branch so L+R true-stereo sum matches unity loudness
+      if (chL) chL.inputGain.gain.value = Math.SQRT1_2;
+      if (chR) chR.inputGain.gain.value = Math.SQRT1_2;
+    } else {
+      this.resetChannels(['main']);
+      const chMain = this.channels.get('main');
+      if (chMain) chMain.inputGain.gain.value = 1.0;
+    }
+    this.applyMixAndVolume();
   }
 
   loadBuiltInDemoTrack(): LoadedTrackInfo {
@@ -447,8 +491,7 @@ export class SpatialAudioEngine {
 
     const wasPlaying = this.isPlaying;
     this.stopSources();
-    this.stemBuffers = [{ stemId: 'main', buffer }];
-    this.resetChannels(['main']);
+    this.configureSingleBufferChannels(ctx, buffer);
     this.durationSec = buffer.duration;
     this.pausedOffsetSec = 0;
     this.trackInfo = {
@@ -460,7 +503,9 @@ export class SpatialAudioEngine {
       stemCount: 1,
     };
 
-    if (this.pendingSingleRir) {
+    if (this.isTrueStereoMode && this.pendingStemRirs) {
+      this.applyStemRirs(this.pendingStemRirs);
+    } else if (this.pendingSingleRir) {
       this.applyRir(this.pendingSingleRir);
     }
 
@@ -498,8 +543,7 @@ export class SpatialAudioEngine {
     const wasPlaying = this.isPlaying;
     this.stopSources();
     this.decodedRecordingCache.clear();
-    this.stemBuffers = [{ stemId: 'main', buffer: decoded }];
-    this.resetChannels(['main']);
+    this.configureSingleBufferChannels(ctx, decoded);
     this.durationSec = decoded.duration;
     this.pausedOffsetSec = 0;
     this.trackInfo = {
@@ -511,7 +555,9 @@ export class SpatialAudioEngine {
       stemCount: 1,
     };
 
-    if (this.pendingSingleRir) {
+    if (this.isTrueStereoMode && this.pendingStemRirs) {
+      this.applyStemRirs(this.pendingStemRirs);
+    } else if (this.pendingSingleRir) {
       this.applyRir(this.pendingSingleRir);
     }
 
@@ -521,7 +567,7 @@ export class SpatialAudioEngine {
     return this.trackInfo;
   }
 
-  /** Applies one venue RIR across all active channels (used for uploaded stereo tracks or fallback). */
+  /** Applies one venue RIR across all active channels (explicit single-RIR override). */
   applyRir(rir: SynthesizedRir): void {
     if (this.disposed) return;
     this.pendingSingleRir = rir;
@@ -531,13 +577,33 @@ export class SpatialAudioEngine {
     }
   }
 
-  /** Applies distinct per-instrument ray-traced binaural RIRs to each positioned stem channel. */
+  /**
+   * Stores the venue's neutral-yaw seat RIR as a fallback without stomping active
+   * True-Stereo 2×2 (`stereo-l`/`stereo-r`) or multi-stem channels owned by `applyStemRirs`.
+   * Only crossfades a single mono `'main'` channel when no stem RIR owns it.
+   */
+  setFallbackRir(rir: SynthesizedRir): void {
+    if (this.disposed) return;
+    this.pendingSingleRir = rir;
+    if (!this.ctx || this.isTrueStereoMode) return;
+    const mainCh = this.channels.get('main');
+    if (mainCh && !this.pendingStemRirs?.['main']) {
+      this.crossfadeChannelRir(mainCh, rir);
+    }
+  }
+
+  /** Applies distinct per-instrument or True-Stereo 2×2 ray-traced binaural RIRs to active channels. */
   applyStemRirs(stemRirs: Readonly<Record<string, SynthesizedRir>>): void {
     if (this.disposed) return;
     this.pendingStemRirs = stemRirs;
     if (!this.ctx || this.channels.size === 0) return;
     for (const [stemId, ch] of this.channels.entries()) {
-      const rir = stemRirs[stemId] ?? this.pendingSingleRir;
+      // For mono uploads ('main' channel without a dedicated 'main' stem), prefer a
+      // head-yaw-tracked stereo branch RIR over the un-rotated fallback seat RIR.
+      const rir =
+        stemRirs[stemId] ??
+        (stemId === 'main' ? stemRirs['stereo-l'] : undefined) ??
+        this.pendingSingleRir;
       if (rir) {
         this.crossfadeChannelRir(ch, rir);
       }
@@ -564,17 +630,45 @@ export class SpatialAudioEngine {
     const startWhen = ctx.currentTime + 0.015;
 
     const spawned: AudioBufferSourceNode[] = [];
-    for (const item of this.stemBuffers) {
-      const ch = this.ensureChannel(item.stemId);
+    const splitters: ChannelSplitterNode[] = [];
+
+    if (this.isTrueStereoMode && this.stemBuffers.length === 1) {
+      // Zero-copy True-Stereo 2×2 Matrix routing:
+      // Left channel -> Stage-Left / PA-Left binaural RIR [h_LL, h_LR]
+      // Right channel -> Stage-Right / PA-Right binaural RIR [h_RL, h_RR]
+      // Dedicated bypassDryGain preserves bit-exact stereo when Dry/Bypass is active.
+      const item = this.stemBuffers[0]!;
+      const chL = this.ensureChannel('stereo-l');
+      const chR = this.ensureChannel('stereo-r');
       const src = ctx.createBufferSource();
       src.buffer = item.buffer;
       src.loop = true;
-      src.connect(ch.inputGain);
+
+      const splitter = ctx.createChannelSplitter(2);
+      src.connect(splitter);
+      splitter.connect(chL.inputGain, 0);
+      splitter.connect(chR.inputGain, 1);
+      if (this.bypassDryGain) {
+        src.connect(this.bypassDryGain);
+      }
+
       src.start(startWhen, positiveModulo(offset, Math.max(0.01, item.buffer.duration)));
       spawned.push(src);
+      splitters.push(splitter);
+    } else {
+      for (const item of this.stemBuffers) {
+        const ch = this.ensureChannel(item.stemId);
+        const src = ctx.createBufferSource();
+        src.buffer = item.buffer;
+        src.loop = true;
+        src.connect(ch.inputGain);
+        src.start(startWhen, positiveModulo(offset, Math.max(0.01, item.buffer.duration)));
+        spawned.push(src);
+      }
     }
 
     this.activeSources = spawned;
+    this.activeSplitters = splitters;
     this.startWhenCtxSec = startWhen;
     this.startOffsetSec = offset;
     this.isPlaying = true;
@@ -658,7 +752,13 @@ export class SpatialAudioEngine {
   private applyChannelMix(ch: DualConvolverChannel): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
-    const dryTarget = this.bypassHall ? 1.0 : 1.0 - this.wetMix;
+    // In True-Stereo mode, dry stereo bypass routes through dedicated bypassDryGain
+    // so stereo imaging is never collapsed to mono through split channels.
+    const dryTarget = this.isTrueStereoMode
+      ? 0.0
+      : this.bypassHall
+        ? 1.0
+        : 1.0 - this.wetMix;
     const wetTarget = this.bypassHall ? 0.0 : this.wetMix;
     ch.dryGain.gain.setTargetAtTime(dryTarget, now, 0.03);
     ch.wetGain.gain.setTargetAtTime(wetTarget, now, 0.03);
@@ -666,10 +766,19 @@ export class SpatialAudioEngine {
 
   private applyMixAndVolume(): void {
     if (!this.ctx || !this.masterGain) return;
+    const now = this.ctx.currentTime;
     for (const ch of this.channels.values()) {
       this.applyChannelMix(ch);
     }
-    this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.03);
+    if (this.bypassDryGain) {
+      const stereoDryTarget = this.isTrueStereoMode
+        ? this.bypassHall
+          ? 1.0
+          : 1.0 - this.wetMix
+        : 0.0;
+      this.bypassDryGain.gain.setTargetAtTime(stereoDryTarget, now, 0.03);
+    }
+    this.masterGain.gain.setTargetAtTime(this.volume, now, 0.03);
   }
 
   private stopSources(): void {
@@ -682,6 +791,14 @@ export class SpatialAudioEngine {
       }
     }
     this.activeSources = [];
+    for (const splitter of this.activeSplitters) {
+      try {
+        splitter.disconnect();
+      } catch {
+        // ignore if already disconnected
+      }
+    }
+    this.activeSplitters = [];
   }
 
   dispose(): void {
@@ -690,6 +807,7 @@ export class SpatialAudioEngine {
     this.playGeneration += 1;
     this.stopSources();
     this.isPlaying = false;
+    this.isTrueStereoMode = false;
     this.stemBuffers = [];
     this.abortActiveRecordingFetch();
     this.inFlightRecordingLoads.clear();
@@ -697,6 +815,7 @@ export class SpatialAudioEngine {
     this.channels.clear();
     this.pendingSingleRir = null;
     this.pendingStemRirs = null;
+    this.bypassDryGain = null;
     this.headPanner = null;
     this.masterGain = null;
     this.analyser = null;

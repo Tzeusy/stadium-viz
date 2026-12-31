@@ -239,27 +239,63 @@ function arrivalDirectionAngles(
   return { azimuthRad, elevationRad };
 }
 
+const HF_BEAM_WEIGHTS: BandValues = [0.15, 0.25, 0.45, 0.72, 1.0, 1.35];
+const DIRECTIVITY_Q_CACHE = new Map<number, BandValues>();
+
+function evalRawDirectivityBand(
+  cosTheta: number,
+  directivityExponent: number,
+  bandIndex: number,
+): number {
+  const baseCardioid = Math.pow(
+    clamp(0.5 + 0.5 * cosTheta, 0.14, 1.0),
+    directivityExponent * 1.4,
+  );
+  const offAxis = clamp((1 - cosTheta) * 0.5, 0, 1);
+  const hfPenalty = Math.pow(
+    1 - 0.52 * offAxis,
+    HF_BEAM_WEIGHTS[bandIndex]! * (0.6 + directivityExponent),
+  );
+  return baseCardioid * hfPenalty;
+}
+
+/**
+ * Computes power-conserving spherical Directivity Factor Q_b = 4*PI / int D_b(Omega) dOmega
+ * so directional transducers (PA line arrays, brass, soloists) concentrate energy on-axis
+ * while radiating unit total power into the reverberant field.
+ */
+function getDirectivityQFactors(directivityExponent: number): BandValues {
+  const key = Math.round(directivityExponent * 1000);
+  const cached = DIRECTIVITY_Q_CACHE.get(key);
+  if (cached) return cached;
+
+  const steps = 32;
+  const qVals: number[] = [];
+  for (let b = 0; b < BAND_COUNT; b++) {
+    let mean = 0;
+    for (let i = 0; i < steps; i++) {
+      // Midpoint quadrature over cos(theta) in [-1, 1] (dOmega / 4*PI = d(cosTheta) / 2)
+      const cosT = -1 + ((i + 0.5) / steps) * 2;
+      mean += evalRawDirectivityBand(cosT, directivityExponent, b) / steps;
+    }
+    qVals.push(clamp(1 / Math.max(0.05, mean), 1.0, 5.5));
+  }
+  const result = qVals as unknown as BandValues;
+  DIRECTIVITY_Q_CACHE.set(key, result);
+  return result;
+}
+
 function sourceDirectivityBands(
   source: SoundSourceSpec,
   rayDirFromSource: Vec3,
 ): BandValues {
   const cosTheta = clamp(vecDot(source.direction, rayDirFromSource), -1, 1);
-  const baseCardioid = Math.pow(
-    clamp(0.5 + 0.5 * cosTheta, 0.14, 1.0),
-    source.directivityExponent * 1.4,
-  );
-
-  // Higher frequencies beam more strongly on-axis than low frequencies
-  const offAxis = clamp((1 - cosTheta) * 0.5, 0, 1);
-  const hfBeamWeights: BandValues = [0.15, 0.25, 0.45, 0.72, 1.0, 1.35];
-
-  return OCTAVE_BANDS_HZ.map((_, b) => {
-    const hfPenalty = Math.pow(
-      1 - 0.52 * offAxis,
-      hfBeamWeights[b]! * (0.6 + source.directivityExponent),
-    );
-    return baseCardioid * hfPenalty;
-  }) as unknown as BandValues;
+  const qFactors = getDirectivityQFactors(source.directivityExponent);
+  return OCTAVE_BANDS_HZ.map(
+    (_, b) =>
+      evalRawDirectivityBand(cosTheta, source.directivityExponent, b) *
+      qFactors[b]!,
+  ) as unknown as BandValues;
 }
 
 /**
@@ -650,6 +686,35 @@ export function simulateSeatAcoustics(
   );
   const binCount = tailDurationMs + 1;
 
+  // Diffuse late tail starts around the hall mixing time and decays with exact 6-band RT60
+  const roofOpen =
+    venue.enclosureType === 'open-air-stadium'
+      ? 1
+      : clamp(config.roofOpenRatio, 0, 1);
+  const mixingDelayMs = clamp(
+    Math.sqrt(venue.dimensions.hallVolumeM3) * 0.38,
+    24,
+    95,
+  );
+  const tailStartMs = directArrivalMs + mixingDelayMs;
+  const crossfadeMs = 30;
+
+  // Apply complementary fade-out to stochastic NEE arrivals past tailStartMs so early NEE
+  // and the statistical late tail crossfade smoothly without double-counting energy.
+  const effectiveArrivals: AcousticArrival[] = [];
+  for (const arr of arrivals) {
+    if (!arr.isDirect && !arr.isSpecularImage && arr.delayMs > tailStartMs) {
+      if (arr.delayMs >= tailStartMs + crossfadeMs) {
+        continue;
+      }
+      const w = 1 - (arr.delayMs - tailStartMs) / crossfadeMs;
+      const fadedBands = arr.bands.map((v) => v * w) as unknown as BandValues;
+      effectiveArrivals.push({ ...arr, bands: fadedBands });
+    } else {
+      effectiveArrivals.push(arr);
+    }
+  }
+
   const bandEchogram: Float64Array[] = OCTAVE_BANDS_HZ.map(
     () => new Float64Array(binCount),
   );
@@ -657,7 +722,7 @@ export function simulateSeatAcoustics(
   let earlyLateralMid = 0;
   let earlyTotalMid = 0;
 
-  for (const arr of arrivals) {
+  for (const arr of effectiveArrivals) {
     const bin = Math.round(arr.delayMs);
     if (bin < 0 || bin >= binCount) continue;
     for (let b = 0; b < BAND_COUNT; b++) {
@@ -675,18 +740,6 @@ export function simulateSeatAcoustics(
     }
   }
 
-  // Diffuse late tail starts around the hall mixing time and decays with exact 6-band RT60
-  const roofOpen =
-    venue.enclosureType === 'open-air-stadium'
-      ? 1
-      : clamp(config.roofOpenRatio, 0, 1);
-  const mixingDelayMs = clamp(
-    Math.sqrt(venue.dimensions.hallVolumeM3) * 0.38,
-    24,
-    95,
-  );
-  const tailStartMs = directArrivalMs + mixingDelayMs;
-
   // Under-balcony overhang physically shadows upper-hall diffuse tail (higher frequencies more strongly)
   const overhangBandFactor: BandValues = [
     0.58 + 0.42 * overheadVisibility,
@@ -697,10 +750,11 @@ export function simulateSeatAcoustics(
     0.16 + 0.84 * overheadVisibility,
   ];
 
-  // Statistical reverberant energy per band proportional to 4 / R_room (Sabine room constant)
-  // attenuated by open-sky escape and overhang shadowing
+  // Statistical reverberant energy remaining past t_mix: exact Sabine (4 / R_room)
+  // decayed by exp(-13.8155 * t_mix / RT60) and attenuated by open-sky escape & overhang shadowing
   const S = Math.max(1, mesh.eyringSurfaceAreaM2 ?? mesh.totalSurfaceAreaM2);
   const tailBandEnergyArr: number[] = [];
+  const mixingDelaySec = mixingDelayMs / 1000;
 
   for (let b = 0; b < BAND_COUNT; b++) {
     let weightedAbs = 0;
@@ -711,8 +765,12 @@ export function simulateSeatAcoustics(
     const alphaBar = clamp(weightedAbs / S, 0.03, 0.98);
     const roomConstant = (S * alphaBar) / (1 - alphaBar);
     const openSkyDamp = 1 - 0.82 * roofOpen;
+    const lateRemainFrac = Math.exp(
+      (-13.815510557964274 * mixingDelaySec) / Math.max(0.15, rt60ByBandSec[b]!),
+    );
     const baseTailTotal =
-      ((3.2 * openSkyDamp * totalSourceWeight) / Math.max(20, roomConstant)) *
+      ((4.0 * lateRemainFrac * openSkyDamp * totalSourceWeight) /
+        Math.max(20, roomConstant)) *
       overhangBandFactor[b]! *
       airAttenuationBand(seat.sightline.distanceToStageM * 1.4, b);
 
@@ -721,10 +779,17 @@ export function simulateSeatAcoustics(
     const tauSec = rt60ByBandSec[b]! / 13.815510557964274; // ln(1e6)
     const decayPerMs = Math.exp(-0.001 / Math.max(0.02, tauSec));
     const startBin = Math.min(binCount - 1, Math.round(tailStartMs));
-    // Normalize integral of exponential from startBin..end so sum equals baseTailTotal
-    const integralFactor = (1 - decayPerMs) / Math.max(1e-9, 1 - Math.pow(decayPerMs, binCount - startBin));
-    let e = baseTailTotal * integralFactor;
-    const fadeBins = 22;
+    const fadeBins = crossfadeMs;
+
+    // Normalize discrete sum (including complementary fade-in ramp) to exact baseTailTotal
+    let shapeSum = 0;
+    let envUnit = 1;
+    for (let t = startBin; t < binCount; t++) {
+      const ramp = t - startBin < fadeBins ? (t - startBin + 1) / fadeBins : 1;
+      shapeSum += envUnit * ramp;
+      envUnit *= decayPerMs;
+    }
+    let e = baseTailTotal / Math.max(1e-9, shapeSum);
 
     for (let t = startBin; t < binCount; t++) {
       const ramp = t - startBin < fadeBins ? (t - startBin + 1) / fadeBins : 1;
@@ -779,14 +844,21 @@ export function simulateSeatAcoustics(
   }
   const edc0 = Math.max(1e-12, edc[directBin]!);
 
-  // Early Decay Time (0 dB -> -10 dB extrapolated x6)
+  // Early Decay Time (0 dB -> -10 dB extrapolated x6, sub-millisecond interpolated)
   let tMinus10Ms = (rt60ByBandSec[2]! + rt60ByBandSec[3]!) * 0.5 * (1000 / 6);
+  let prevDb = 0;
   for (let t = directBin; t < binCount; t++) {
     const db = 10 * Math.log10(Math.max(1e-12, edc[t]!) / edc0);
     if (db <= -10) {
-      tMinus10Ms = Math.max(20, t - directBin);
+      if (t > directBin && prevDb > -10) {
+        const frac = (-10 - prevDb) / Math.min(-1e-6, db - prevDb);
+        tMinus10Ms = Math.max(20, t - 1 - directBin + clamp(frac, 0, 1));
+      } else {
+        tMinus10Ms = Math.max(20, t - directBin);
+      }
       break;
     }
+    prevDb = db;
   }
   const edtSec = clamp((tMinus10Ms * 6) / 1000, 0.2, 4.5);
 
@@ -837,7 +909,7 @@ export function simulateSeatAcoustics(
     }
   }
 
-  const sortedNonDirect = arrivals
+  const sortedNonDirect = effectiveArrivals
     .filter((a) => !a.isDirect && a.delayMs > directArrivalMs + 1.5)
     .sort((a, b) => a.delayMs - b.delayMs);
 
@@ -902,7 +974,7 @@ export function simulateSeatAcoustics(
   });
 
   // Top 36 strongest visual rays (direct + prominent 1st/2nd-order reflections) for 3D overlay
-  const visualRays: AcousticRayPath[] = [...arrivals]
+  const visualRays: AcousticRayPath[] = [...effectiveArrivals]
     .sort((a, b) => {
       if (a.isDirect !== b.isDirect) return a.isDirect ? -1 : 1;
       const ea = a.bands[2]! + a.bands[3]!;
@@ -949,18 +1021,21 @@ export function simulateSeatAcoustics(
     stats: {
       tracedRays,
       proxyTriangles: mesh.triangles.length,
-      arrivalCount: arrivals.length,
+      arrivalCount: effectiveArrivals.length,
     },
   };
+
+  const referenceEnergy10m = totalSourceWeight / (4 * Math.PI * 100);
 
   return {
     seatId: seat.id,
     venueId: venue.id,
     config,
-    arrivals,
+    arrivals: effectiveArrivals,
     analysis,
     tailStartMs,
     tailBandEnergy,
+    referenceEnergy10m,
   };
 }
 
@@ -1069,7 +1144,7 @@ export function computeVenueAcousticHeatmap(
 
     const overhangShadow = seat.sightline.underOverhang ? 0.55 : 1.0;
     const revEnergy =
-      ((3.2 * (1 - 0.82 * roofOpen) * totalHeatmapWeight) /
+      ((4.0 * (1 - 0.82 * roofOpen) * totalHeatmapWeight) /
         Math.max(20, roomConstant)) *
       overhangShadow;
 

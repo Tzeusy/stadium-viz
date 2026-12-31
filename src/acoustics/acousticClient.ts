@@ -2,7 +2,10 @@ import { buildSeatIndex, getVenueById } from '../venues/registry';
 import type { SoundSourceSpec } from '../venues/types';
 import { buildAcousticProxyMesh } from './proxyGeometry';
 import { computeVenueAcousticHeatmap, simulateSeatAcoustics } from './rayTracer';
-import { synthesizeBinauralRir } from './rirSynthesizer';
+import {
+  synthesizeBinauralRir,
+  synthesizeMultiStemRirs,
+} from './rirSynthesizer';
 import type {
   AcousticWorkerRequest,
   AcousticWorkerResponse,
@@ -126,6 +129,8 @@ export class AcousticSimulationClient {
     sampleRate?: number;
     seed?: number;
     rayCount?: number;
+    listenerYawRad?: number;
+    tailGainScale?: number;
     customSources?: readonly SoundSourceSpec[];
   }): Promise<SynthesizedRir> {
     this.assertActive();
@@ -145,9 +150,14 @@ export class AcousticSimulationClient {
       const sim = simulateSeatAcoustics(venue, seat, params.config, {
         seed,
         rayCount,
+        listenerYawRad: params.listenerYawRad,
         customSources: params.customSources,
       });
-      return synthesizeBinauralRir(sim, { sampleRate, seed });
+      return synthesizeBinauralRir(sim, {
+        sampleRate,
+        seed,
+        tailGainScale: params.tailGainScale,
+      });
     }
 
     return this.postWorkerRequest<SynthesizedRir>((requestId) => ({
@@ -159,6 +169,8 @@ export class AcousticSimulationClient {
       sampleRate,
       seed,
       rayCount,
+      listenerYawRad: params.listenerYawRad,
+      tailGainScale: params.tailGainScale,
       customSources: params.customSources,
     }));
   }
@@ -174,11 +186,14 @@ export class AcousticSimulationClient {
     sampleRate?: number;
     seed?: number;
     rayCount?: number;
+    listenerYawRad?: number;
+    tailGainScale?: number;
   }): Promise<Readonly<Record<string, SynthesizedRir>>> {
     this.assertActive();
     const sampleRate = params.sampleRate ?? 44100;
     const seed = params.seed ?? 1337;
     const rayCount = params.rayCount ?? 160;
+    const tailGainScale = params.tailGainScale ?? 1.0;
 
     if (!this.worker) {
       const venue = getVenueById(params.venueId);
@@ -190,21 +205,22 @@ export class AcousticSimulationClient {
         throw new Error(`Unknown seat "${params.seatId}".`);
       }
       const proxyMesh = buildAcousticProxyMesh(venue, params.config);
-      const out: Record<string, SynthesizedRir> = {};
-      params.stems.forEach((stem, idx) => {
+      const sims = params.stems.map((stem, idx) => {
         const stemSeed = (seed + idx * 7919) >>> 0;
         const sim = simulateSeatAcoustics(venue, seat, params.config, {
           seed: stemSeed,
           rayCount,
+          listenerYawRad: params.listenerYawRad,
           proxyMesh,
           customSources: [stem.source],
         });
-        out[stem.stemId] = synthesizeBinauralRir(sim, {
-          sampleRate,
-          seed: stemSeed,
-        });
+        return { stemId: stem.stemId, stemSeed, sim };
       });
-      return out;
+
+      return synthesizeMultiStemRirs(sims, {
+        sampleRate,
+        tailGainScale,
+      });
     }
 
     return this.postWorkerRequest<Readonly<Record<string, SynthesizedRir>>>(
@@ -217,6 +233,8 @@ export class AcousticSimulationClient {
         sampleRate,
         seed,
         rayCount,
+        listenerYawRad: params.listenerYawRad,
+        tailGainScale,
         stems: params.stems,
       }),
     );

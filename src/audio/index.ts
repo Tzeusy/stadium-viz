@@ -11,6 +11,7 @@ export {
   getSpatialTrackById,
   PUBLIC_DOMAIN_SPATIAL_TRACKS,
   resolveStemSoundSource,
+  resolveStereoStageSources,
   synthesizeSpatialTrackStems,
   type InstrumentTimbre,
   type SpatialTrackMeta,

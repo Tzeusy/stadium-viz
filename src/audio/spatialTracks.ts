@@ -1,4 +1,9 @@
-import type { SoundSourceSpec, StageSpec, Vec3 } from '../venues/types';
+import type {
+  SoundSourceMode,
+  SoundSourceSpec,
+  StageSpec,
+  Vec3,
+} from '../venues/types';
 
 export type InstrumentTimbre =
   | 'violin'
@@ -298,6 +303,104 @@ export function resolveStemSoundSource(
   };
 }
 
+/**
+ * Resolves a physically placed Left/Right acoustic source pair (`stereo-l`, `stereo-r`)
+ * for True-Stereo 2×2 matrix convolution of stereo recordings (Dvořák, Holst, uploaded audio).
+ * Eliminates multi-source comb-filtering while preserving genuine stage width and cross-ear ILD/ITD.
+ */
+export function resolveStereoStageSources(
+  stage: StageSpec,
+  soundSourceMode: SoundSourceMode,
+): ReadonlyArray<{
+  readonly stemId: 'stereo-l' | 'stereo-r';
+  readonly source: SoundSourceSpec;
+}> {
+  if (soundSourceMode === 'pa-line-array' && stage.paSources.length > 0) {
+    const leftPa =
+      stage.paSources.find((s) => s.pan < 0) ?? stage.paSources[0]!;
+    const rightPa =
+      stage.paSources.find((s) => s.pan > 0) ??
+      stage.paSources[stage.paSources.length - 1]!;
+    return [
+      { stemId: 'stereo-l', source: { ...leftPa, id: 'stereo-l', weight: 1.0 } },
+      { stemId: 'stereo-r', source: { ...rightPa, id: 'stereo-r', weight: 1.0 } },
+    ];
+  }
+
+  if (soundSourceMode === 'solo' && stage.soloSources.length > 0) {
+    const solo = stage.soloSources[0]!;
+    const halfSpread = Math.min(0.65, stage.widthM * 0.04);
+    return [
+      {
+        stemId: 'stereo-l',
+        source: {
+          ...solo,
+          id: 'stereo-l',
+          label: `${solo.label} (Left)`,
+          position: {
+            x: Math.round((solo.position.x - halfSpread) * 1000) / 1000,
+            y: solo.position.y,
+            z: solo.position.z,
+          },
+          weight: 1.0,
+          pan: -0.25,
+        },
+      },
+      {
+        stemId: 'stereo-r',
+        source: {
+          ...solo,
+          id: 'stereo-r',
+          label: `${solo.label} (Right)`,
+          position: {
+            x: Math.round((solo.position.x + halfSpread) * 1000) / 1000,
+            y: solo.position.y,
+            z: solo.position.z,
+          },
+          weight: 1.0,
+          pan: 0.25,
+        },
+      },
+    ];
+  }
+
+  // Orchestra stereo wings: stage-left strings/winds centroid & stage-right cellos/brass centroid
+  const usableWidth = Math.min(stage.widthM * 0.82, 24.0);
+  const usableDepth = Math.min(stage.depthM * 0.9, 14.0);
+  const wingX = Math.round(0.26 * usableWidth * 1000) / 1000;
+  const wingZ =
+    Math.round((stage.frontEdgeZ - 0.36 * usableDepth) * 1000) / 1000;
+  const wingY = Math.round((stage.heightM + 1.05) * 1000) / 1000;
+  const dirLen = Math.hypot(0.14, 0.16, 0.98);
+
+  return [
+    {
+      stemId: 'stereo-l',
+      source: {
+        id: 'stereo-l',
+        label: 'Orchestra Stage Left',
+        position: { x: -wingX, y: wingY, z: wingZ },
+        direction: { x: 0.14 / dirLen, y: 0.16 / dirLen, z: 0.98 / dirLen },
+        directivityExponent: 0.65,
+        weight: 1.0,
+        pan: -0.6,
+      },
+    },
+    {
+      stemId: 'stereo-r',
+      source: {
+        id: 'stereo-r',
+        label: 'Orchestra Stage Right',
+        position: { x: wingX, y: wingY, z: wingZ },
+        direction: { x: -0.14 / dirLen, y: 0.16 / dirLen, z: 0.98 / dirLen },
+        directivityExponent: 0.65,
+        weight: 1.0,
+        pan: 0.6,
+      },
+    },
+  ];
+}
+
 function midiToHz(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
@@ -324,6 +427,12 @@ function renderInstrumentNote(
 
   const f0 = midiToHz(midi);
   const twoPi = 2 * Math.PI;
+  // Deterministic LCG seeded by note start + pitch for subtle bow/breath onset realism
+  let rng = ((startIdx * 2654435761) ^ (midi * 40503)) >>> 0;
+  const nextNoise = (): number => {
+    rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
+    return rng / 2147483648 - 1;
+  };
 
   for (let i = startIdx; i < endIdx; i++) {
     const t = (i - startIdx) / sampleRate;
@@ -331,75 +440,96 @@ function renderInstrumentNote(
     let sample = 0;
 
     if (instrument === 'violin' || instrument === 'viola' || instrument === 'cello') {
-      const atk = Math.min(1, t / (instrument === 'cello' ? 0.065 : 0.045));
-      const rel = u > 0.8 ? Math.max(0, (1 - u) / 0.2) : 1;
-      const vibDepth = instrument === 'cello' ? 0.004 : 0.0055;
-      const vibRate = instrument === 'cello' ? 5.1 : 5.8;
+      const atkSec = instrument === 'cello' ? 0.068 : 0.048;
+      const atk = Math.min(1, t / atkSec);
+      const rel = u > 0.78 ? Math.max(0, (1 - u) / 0.22) : 1;
+      const vibDelay = Math.min(1, t / 0.14);
+      const vibDepth = (instrument === 'cello' ? 0.0042 : 0.0056) * vibDelay;
+      const vibRate = instrument === 'cello' ? 5.1 : 5.7;
       const phase =
         twoPi * f0 * t +
         (vibDepth * f0 * Math.sin(twoPi * vibRate * t)) / vibRate;
-      const bright = instrument === 'violin' ? 1.0 : instrument === 'viola' ? 0.78 : 0.62;
-      sample =
-        (Math.sin(phase) +
-          0.56 * bright * Math.sin(2 * phase) +
-          0.32 * bright * Math.sin(3 * phase) +
-          0.18 * bright * Math.sin(4 * phase) +
-          0.09 * bright * Math.sin(5 * phase)) *
-        0.5 *
-        atk *
-        rel;
+      const bright = instrument === 'violin' ? 1.0 : instrument === 'viola' ? 0.8 : 0.64;
+      const voiceA =
+        Math.sin(phase) +
+        0.58 * bright * Math.sin(2 * phase) +
+        0.34 * bright * Math.sin(3 * phase) +
+        0.2 * bright * Math.sin(4 * phase) +
+        0.11 * bright * Math.sin(5 * phase) +
+        0.055 * bright * Math.sin(6 * phase);
+      // Subtle detuned ensemble second desk for orchestral string richness
+      const detune = instrument === 'cello' ? 1.0009 : 1.0014;
+      const phaseB = twoPi * f0 * detune * t + 0.7;
+      const voiceB =
+        Math.sin(phaseB) +
+        0.48 * bright * Math.sin(2 * phaseB) +
+        0.24 * bright * Math.sin(3 * phaseB);
+      const rosin = Math.exp(-t * 48) * nextNoise() * 0.06;
+      sample = (voiceA * 0.36 + voiceB * 0.14 + rosin) * atk * rel;
     } else if (instrument === 'flute') {
-      const atk = Math.min(1, t / 0.05);
-      const rel = u > 0.82 ? Math.max(0, (1 - u) / 0.18) : 1;
+      const atk = Math.min(1, t / 0.052);
+      const rel = u > 0.8 ? Math.max(0, (1 - u) / 0.2) : 1;
+      const vibDelay = Math.min(1, t / 0.16);
       const vibRate = 5.2;
       const phase =
-        twoPi * f0 * t + (0.004 * f0 * Math.sin(twoPi * vibRate * t)) / vibRate;
+        twoPi * f0 * t +
+        (0.0045 * vibDelay * f0 * Math.sin(twoPi * vibRate * t)) / vibRate;
+      const chiff = Math.exp(-t * 38) * nextNoise() * 0.11;
       sample =
         (Math.sin(phase) +
-          0.28 * Math.sin(2 * phase) +
-          0.08 * Math.sin(3 * phase)) *
-        0.68 *
+          0.31 * Math.sin(2 * phase) +
+          0.095 * Math.sin(3 * phase) +
+          0.03 * Math.sin(4 * phase) +
+          chiff) *
+        0.64 *
         atk *
         rel;
     } else if (instrument === 'piano') {
-      const atk = Math.min(1, t / 0.007);
-      const decay = Math.exp(-t * 2.1);
-      const hiDecay = Math.exp(-t * 6.8);
+      const atk = Math.min(1, t / 0.0055);
+      const regDecay = 1.6 + Math.max(0, (midi - 48) * 0.03);
+      const decay = Math.exp(-t * regDecay);
+      const hiDecay = Math.exp(-t * (regDecay * 3.1));
       const rel = u > 0.9 ? Math.max(0, (1 - u) / 0.1) : 1;
+      const hammer = Math.exp(-t * 140) * nextNoise() * 0.12;
       sample =
         (Math.sin(twoPi * f0 * t) +
-          0.48 * hiDecay * Math.sin(twoPi * f0 * 2.001 * t) +
-          0.24 * hiDecay * Math.sin(twoPi * f0 * 3.004 * t) +
-          0.11 * hiDecay * Math.sin(twoPi * f0 * 4.009 * t)) *
-        0.58 *
+          0.52 * hiDecay * Math.sin(twoPi * f0 * 2.0008 * t) +
+          0.26 * hiDecay * Math.sin(twoPi * f0 * 3.003 * t) +
+          0.12 * hiDecay * Math.sin(twoPi * f0 * 4.007 * t) +
+          0.05 * hiDecay * Math.sin(twoPi * f0 * 5.012 * t) +
+          hammer) *
+        0.56 *
         atk *
         decay *
         rel;
     } else if (instrument === 'brass') {
       const atk = Math.min(1, t / 0.055);
-      const rel = u > 0.82 ? Math.max(0, (1 - u) / 0.18) : 1;
-      const swell = 0.72 + 0.28 * Math.min(1, t / 0.18);
+      const rel = u > 0.8 ? Math.max(0, (1 - u) / 0.2) : 1;
+      const swell = 0.62 + 0.38 * Math.min(1, t / 0.18);
       sample =
         (Math.sin(twoPi * f0 * t) +
-          0.66 * swell * Math.sin(twoPi * f0 * 2 * t) +
-          0.44 * swell * Math.sin(twoPi * f0 * 3 * t) +
-          0.25 * swell * Math.sin(twoPi * f0 * 4 * t) +
-          0.12 * swell * Math.sin(twoPi * f0 * 5 * t)) *
-        0.42 *
+          0.7 * swell * Math.sin(twoPi * f0 * 2 * t) +
+          0.48 * swell * Math.sin(twoPi * f0 * 3 * t) +
+          0.28 * swell * swell * Math.sin(twoPi * f0 * 4 * t) +
+          0.14 * swell * swell * Math.sin(twoPi * f0 * 5 * t) +
+          0.06 * swell * swell * Math.sin(twoPi * f0 * 6 * t)) *
+        0.4 *
         atk *
         rel;
     } else {
       // Timpani: pitched membrane resonance + crisp mallet strike transient
       const pitchEnv = 1 + 0.08 * Math.exp(-t * 28);
-      const env = Math.exp(-t * 4.6);
-      const strike = Math.exp(-t * 75) * Math.sin(twoPi * f0 * 3.1 * t) * 0.45;
+      const env = Math.exp(-t * 4.4);
+      const strike =
+        Math.exp(-t * 75) *
+        (Math.sin(twoPi * f0 * 3.1 * t) * 0.42 + nextNoise() * 0.15);
       sample =
         ((Math.sin(twoPi * f0 * pitchEnv * t) +
           0.42 * Math.sin(twoPi * f0 * 1.5 * t) +
           0.22 * Math.sin(twoPi * f0 * 2.0 * t)) *
           env +
           strike) *
-        0.7;
+        0.68;
     }
 
     buf[i] = buf[i]! + sample * vel;
@@ -506,9 +636,17 @@ function buildTrackScore(trackId: string): {
       { beat: 23, durBeats: 0.92, midi: 76, vel: 0.72 },
     ];
 
+    // True diatonic D-major 3rd below melody (F#->D, G->E, A->F#, E->C#, D->B)
+    const dMajorLowerThird: Record<number, number> = {
+      81: 78, // A5 -> F#5
+      79: 76, // G5 -> E5
+      78: 74, // F#5 -> D5
+      76: 73, // E5 -> C#5
+      74: 71, // D5 -> B4
+    };
     const woodwinds: NoteEvent[] = melody.map((n) => ({
       ...n,
-      midi: n.midi - 4, // Warm 3rd harmony below melody
+      midi: dMajorLowerThird[n.midi] ?? n.midi - 3,
       vel: n.vel * 0.62,
     }));
 

@@ -116,6 +116,8 @@ export interface SeatSimulationResult {
   readonly analysis: SeatAcousticAnalysis;
   readonly tailStartMs: number;
   readonly tailBandEnergy: BandValues;
+  /** ISO 3382-1 10 m free-field reference energy (totalSourceWeight / (4*PI*100)) for physical G-strength scaling. */
+  readonly referenceEnergy10m?: number;
 }
 
 export interface SynthesizedRir {

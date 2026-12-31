@@ -1,6 +1,12 @@
 export { AcousticRayOverlay } from './AcousticRayOverlay';
 export { CameraRig } from './CameraRig';
 export type { CameraRigEvents } from './CameraRig';
+export {
+  buildSymphonicOrchestraBeacons,
+  colorWithAlpha,
+  inferStageInstrumentKind,
+  OrchestraSpriteAtlas,
+} from './OrchestraStageSprites';
 export { ProceduralMaterialLibrary } from './ProceduralMaterials';
 export type {
   ProceduralTexturePair,
@@ -27,6 +33,7 @@ export {
   type RendererBackendKind,
   type RendererTelemetry,
   type SeatColorMode,
+  type StageInstrumentKind,
   type StageSoundSourceBeacon,
   type ViewportCallbacks,
   type ViewportEngineContract,

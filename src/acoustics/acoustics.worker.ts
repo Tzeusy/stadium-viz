@@ -3,7 +3,10 @@ import { buildSeatIndex, getVenueById } from '../venues/registry';
 import type { SoundSourceSpec, VenueDefinition } from '../venues/types';
 import { buildAcousticProxyMesh } from './proxyGeometry';
 import { computeVenueAcousticHeatmap, simulateSeatAcoustics } from './rayTracer';
-import { synthesizeBinauralRir } from './rirSynthesizer';
+import {
+  synthesizeBinauralRir,
+  synthesizeMultiStemRirs,
+} from './rirSynthesizer';
 import type {
   AcousticProxyMesh,
   AcousticRuntimeConfig,
@@ -21,6 +24,8 @@ export type AcousticWorkerRequest =
       readonly sampleRate: number;
       readonly seed: number;
       readonly rayCount: number;
+      readonly listenerYawRad?: number;
+      readonly tailGainScale?: number;
       readonly customSources?: readonly SoundSourceSpec[];
     }
   | {
@@ -32,6 +37,8 @@ export type AcousticWorkerRequest =
       readonly sampleRate: number;
       readonly seed: number;
       readonly rayCount: number;
+      readonly listenerYawRad?: number;
+      readonly tailGainScale?: number;
       readonly stems: ReadonlyArray<{
         readonly stemId: string;
         readonly source: SoundSourceSpec;
@@ -118,12 +125,14 @@ self.onmessage = (event: MessageEvent<AcousticWorkerRequest>) => {
       const sim = simulateSeatAcoustics(venue, seat, msg.config, {
         seed: msg.seed,
         rayCount: msg.rayCount,
+        listenerYawRad: msg.listenerYawRad,
         proxyMesh,
         customSources: msg.customSources,
       });
       const rir = synthesizeBinauralRir(sim, {
         sampleRate: msg.sampleRate,
         seed: msg.seed,
+        tailGainScale: msg.tailGainScale,
       });
       const response: AcousticWorkerResponse = {
         type: 'seat-result',
@@ -143,26 +152,29 @@ self.onmessage = (event: MessageEvent<AcousticWorkerRequest>) => {
         );
       }
       const proxyMesh = resolveMesh(venue, msg.config);
-      const stemRirs: Record<string, SynthesizedRir> = {};
-      const transfers: ArrayBuffer[] = [];
-      msg.stems.forEach((stem, idx) => {
+      const sims = msg.stems.map((stem, idx) => {
         const stemSeed = (msg.seed + idx * 7919) >>> 0;
         const sim = simulateSeatAcoustics(venue, seat, msg.config, {
           seed: stemSeed,
           rayCount: msg.rayCount,
+          listenerYawRad: msg.listenerYawRad,
           proxyMesh,
           customSources: [stem.source],
         });
-        const rir = synthesizeBinauralRir(sim, {
-          sampleRate: msg.sampleRate,
-          seed: stemSeed,
-        });
-        stemRirs[stem.stemId] = rir;
+        return { stemId: stem.stemId, stemSeed, sim };
+      });
+
+      const stemRirs = synthesizeMultiStemRirs(sims, {
+        sampleRate: msg.sampleRate,
+        tailGainScale: msg.tailGainScale ?? 1.0,
+      });
+      const transfers: ArrayBuffer[] = [];
+      for (const rir of Object.values(stemRirs)) {
         transfers.push(
           rir.left.buffer as ArrayBuffer,
           rir.right.buffer as ArrayBuffer,
         );
-      });
+      }
       const response: AcousticWorkerResponse = {
         type: 'stems-result',
         requestId: msg.requestId,

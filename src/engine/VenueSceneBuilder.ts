@@ -13,6 +13,11 @@ import type {
   VenueDefinition,
 } from '../venues/types';
 import { balconyFrontZAtX } from '../venues/venueBuilderUtils';
+import {
+  buildSymphonicOrchestraBeacons,
+  inferStageInstrumentKind,
+  OrchestraSpriteAtlas,
+} from './OrchestraStageSprites';
 import type {
   ProceduralMaterialLibrary,
   VenueMaterialSet,
@@ -83,7 +88,8 @@ interface StageBeaconRef {
   readonly group: THREE.Group;
   readonly outerRing: THREE.Mesh;
   readonly innerRing: THREE.Mesh;
-  readonly orb: THREE.Mesh;
+  readonly sprite: THREE.Sprite;
+  readonly baseSpriteScale: number;
   readonly baseY: number;
   readonly phase: number;
   readonly weight: number;
@@ -1206,9 +1212,15 @@ function disposeObjectTree(root: THREE.Object3D): void {
       obj instanceof THREE.Mesh ||
       obj instanceof THREE.Line ||
       obj instanceof THREE.LineSegments ||
-      obj instanceof THREE.Points
+      obj instanceof THREE.Points ||
+      obj instanceof THREE.Sprite
     ) {
-      if (obj.geometry && !obj.userData.sharedAssetGeometry) {
+      // Never dispose THREE.Sprite's shared module-level singleton geometry
+      if (
+        obj.geometry &&
+        !(obj instanceof THREE.Sprite) &&
+        !obj.userData.sharedAssetGeometry
+      ) {
         geometries.add(obj.geometry);
       }
       if (obj.material && !obj.userData.sharedVenueMaterial) {
@@ -1263,6 +1275,7 @@ export class VenueSceneBuilder {
   readonly root = new THREE.Group();
 
   private readonly materialLib: ProceduralMaterialLibrary;
+  private readonly spriteAtlas = new OrchestraSpriteAtlas();
   private readonly loader = new GLTFLoader();
   private readonly assetCache: HeroAssetCache = {
     seatPromise: null,
@@ -1278,6 +1291,7 @@ export class VenueSceneBuilder {
   private venueGeneration = 0;
   private disposed = false;
   private hasCustomStageSources = false;
+  private hasPianoBeacon = false;
 
   // Dynamic architectural groups & animated references
   private venueRoot: THREE.Group | null = null;
@@ -4063,15 +4077,21 @@ export class VenueSceneBuilder {
       return;
     }
     this.clearStageBeacons();
+    this.hasPianoBeacon = sources.some(
+      (s) => inferStageInstrumentKind(s) === 'piano',
+    );
+    this.applySoundSourceVisibility();
 
     if (sources.length === 0) {
       return;
     }
 
-    const ringGeo = new THREE.TorusGeometry(0.68, 0.036, 10, 32);
-    const innerRingGeo = new THREE.TorusGeometry(0.38, 0.024, 8, 24);
-    const orbGeo = new THREE.SphereGeometry(0.22, 14, 14);
+    const ringGeo = new THREE.TorusGeometry(0.54, 0.028, 10, 28);
+    const innerRingGeo = new THREE.TorusGeometry(0.32, 0.018, 8, 22);
     let pedestalGeo: THREE.CylinderGeometry | null = null;
+    const stageWidthScale = this.venue
+      ? clamp(this.venue.stage.widthM / 18, 0.78, 1.35)
+      : 1.0;
 
     for (let i = 0; i < sources.length; i += 1) {
       const src = sources[i];
@@ -4081,68 +4101,82 @@ export class VenueSceneBuilder {
         DEFAULT_BEACON_COLORS[i % DEFAULT_BEACON_COLORS.length] ??
         '#f5b041';
       const baseColor = new THREE.Color(hex);
+      const instrument = inferStageInstrumentKind(src);
+      const shortLabel =
+        src.shortLabel ??
+        src.label.split('(')[0]?.trim().slice(0, 14) ??
+        instrument;
 
       const beaconRoot = new THREE.Group();
       beaconRoot.name = `StageBeacon_${src.id}`;
       beaconRoot.position.set(src.position.x, src.position.y, src.position.z);
 
+      const stageY = this.venue?.stage.heightM ?? 0;
+      const dropY = stageY - src.position.y;
+      const floorOffsetY = dropY < -0.05 && dropY > -10 ? dropY + 0.05 : -0.35;
+
       const ringMat = new THREE.MeshBasicMaterial({
-        color: baseColor.clone().multiplyScalar(1.5),
+        color: baseColor.clone().multiplyScalar(1.35),
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.72,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
 
       const outerRing = new THREE.Mesh(ringGeo, ringMat);
       outerRing.rotation.x = Math.PI / 2;
+      outerRing.position.y = floorOffsetY;
       beaconRoot.add(outerRing);
 
       const innerRing = new THREE.Mesh(innerRingGeo, ringMat);
       innerRing.rotation.x = Math.PI / 2;
-      innerRing.position.y = 0.16;
+      innerRing.position.y = floorOffsetY + 0.04;
       beaconRoot.add(innerRing);
 
-      const orbMat = new THREE.MeshStandardMaterial({
-        color: baseColor,
-        emissive: baseColor,
-        emissiveIntensity: 1.9,
-        roughness: 0.2,
-        metalness: 0.1,
-      });
-      const orb = new THREE.Mesh(orbGeo, orbMat);
-      orb.position.y = 0.18;
-      beaconRoot.add(orb);
-
-      // Ground/stage pedestal ring directly beneath the emitter (lazy geometry)
-      const stageY = this.venue?.stage.heightM ?? 0;
-      const dropY = stageY - src.position.y;
+      // Ground/stage spotlight pedestal directly beneath the instrument section
       if (dropY < -0.1 && dropY > -10) {
         if (!pedestalGeo) {
-          pedestalGeo = new THREE.CylinderGeometry(0.56, 0.64, 0.05, 24);
+          pedestalGeo = new THREE.CylinderGeometry(0.46, 0.54, 0.04, 24);
         }
         const pedestal = new THREE.Mesh(
           pedestalGeo,
           new THREE.MeshBasicMaterial({
             color: baseColor,
             transparent: true,
-            opacity: 0.28,
+            opacity: 0.22,
             blending: THREE.AdditiveBlending,
             depthWrite: false,
           }),
         );
-        pedestal.position.y = dropY + 0.04;
+        pedestal.position.y = dropY + 0.03;
         beaconRoot.add(pedestal);
       }
+
+      // Billboard architectural instrument sprite floating cleanly at musician height
+      const spriteTex = this.spriteAtlas.getTexture(instrument, hex, shortLabel);
+      const spriteMat = new THREE.SpriteMaterial({
+        map: spriteTex,
+        transparent: true,
+        depthWrite: false,
+        alphaTest: 0.04,
+      });
+      const sprite = new THREE.Sprite(spriteMat);
+      sprite.name = `StageInstrumentSprite_${src.id}`;
+      const baseSpriteScale =
+        1.55 * stageWidthScale * (src.spriteScale ?? 1.0);
+      sprite.scale.set(baseSpriteScale, baseSpriteScale, 1);
+      sprite.position.y = 0.22;
+      beaconRoot.add(sprite);
 
       this.stageBeaconGroup.add(beaconRoot);
       this.stageBeacons.push({
         group: beaconRoot,
         outerRing,
         innerRing,
-        orb,
+        sprite,
+        baseSpriteScale,
         baseY: src.position.y,
-        phase: i * 1.15,
+        phase: i * 0.95,
         weight: src.weight ?? 1,
       });
     }
@@ -4222,15 +4256,17 @@ export class VenueSceneBuilder {
       (this.audioEnergy - this.smoothedAudioEnergy) * energyAlpha;
 
     for (const b of this.stageBeacons) {
-      const hoverY = Math.sin(elapsedSec * 2.1 + b.phase) * 0.08;
+      const hoverY = Math.sin(elapsedSec * 1.8 + b.phase) * 0.04;
       const pulse =
         1 +
-        Math.sin(elapsedSec * 3.8 + b.phase) * 0.06 +
-        this.smoothedAudioEnergy * 0.42 * b.weight;
+        Math.sin(elapsedSec * 3.2 + b.phase) * 0.05 +
+        this.smoothedAudioEnergy * 0.36 * b.weight;
       b.group.position.y = b.baseY + hoverY;
       b.outerRing.scale.setScalar(pulse);
-      b.innerRing.scale.setScalar(0.92 + (pulse - 1) * 1.35);
-      b.orb.scale.setScalar(0.94 + this.smoothedAudioEnergy * 0.38);
+      b.innerRing.scale.setScalar(0.92 + (pulse - 1) * 1.25);
+      const spriteScale =
+        b.baseSpriteScale * (1 + this.smoothedAudioEnergy * 0.12 * b.weight);
+      b.sprite.scale.set(spriteScale, spriteScale, 1);
     }
 
     if (this.materials?.ledWall) {
@@ -4290,7 +4326,10 @@ export class VenueSceneBuilder {
   private applySoundSourceVisibility(): void {
     const isPa = this.soundSourceMode === 'pa-line-array';
     if (this.pianoSlot) {
-      this.pianoSlot.visible = !isPa;
+      // Show the 3D Grand Piano in Solo mode or when an active track includes a piano stem,
+      // keeping full symphonic Orchestra stages clear of conductor-podium collisions
+      this.pianoSlot.visible =
+        this.soundSourceMode === 'solo' || (!isPa && this.hasPianoBeacon);
     }
     if (this.paArraySlot) {
       this.paArraySlot.visible = isPa;
@@ -4298,12 +4337,15 @@ export class VenueSceneBuilder {
   }
 
   private syncDefaultBeaconsFromStage(venue: VenueDefinition): void {
+    if (this.soundSourceMode === 'orchestra') {
+      this.applyStageSoundSources(buildSymphonicOrchestraBeacons(venue.stage));
+      return;
+    }
+
     const sourceList =
       this.soundSourceMode === 'pa-line-array'
         ? venue.stage.paSources
-        : this.soundSourceMode === 'solo'
-          ? venue.stage.soloSources
-          : venue.stage.orchestraSources;
+        : venue.stage.soloSources;
 
     this.applyStageSoundSources(
       sourceList.map((src, i) => ({
@@ -4312,6 +4354,8 @@ export class VenueSceneBuilder {
         position: src.position,
         weight: src.weight,
         colorHex: DEFAULT_BEACON_COLORS[i % DEFAULT_BEACON_COLORS.length],
+        instrument:
+          this.soundSourceMode === 'pa-line-array' ? 'speaker' : 'piano',
       })),
     );
   }
@@ -4683,6 +4727,7 @@ export class VenueSceneBuilder {
     this.disposed = true;
     this.venueGeneration += 1;
     this.clearCurrentVenue();
+    this.spriteAtlas.dispose();
 
     if (this.searchHaloGeo) {
       this.searchHaloGeo.dispose();

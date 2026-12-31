@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import {
   AcousticSimulationClient,
+  computeSeatedListenerYaw,
   type AcousticRuntimeConfig,
   type SeatAcousticAnalysis,
   type VenueAcousticHeatmap,
@@ -24,10 +25,12 @@ import {
   getSpatialTrackById,
   PUBLIC_DOMAIN_SPATIAL_TRACKS,
   resolveStemSoundSource,
+  resolveStereoStageSources,
   SpatialAudioEngine,
   type AudioPlaybackState,
 } from '../audio';
 import {
+  buildSymphonicOrchestraBeacons,
   DEFAULT_GRAPHICS_SETTINGS,
   VenueViewportEngine,
   type AcousticHeatmapMetric,
@@ -71,7 +74,7 @@ const INITIAL_AUDIO_STATE: AudioPlaybackState = {
   track: null,
   bypassHall: false,
   volume: 0.85,
-  wetMix: 0.92,
+  wetMix: 1.0,
 };
 
 const DEFAULT_STAGE_BEACON_COLORS = [
@@ -181,46 +184,59 @@ function buildVenueStageBeacons(
     return venue.stage.paSources.map((src, idx) => ({
       id: src.id,
       label: src.label,
+      shortLabel: src.pan < 0 ? 'PA Left' : src.pan > 0 ? 'PA Right' : 'PA Array',
       position: src.position,
       colorHex:
         DEFAULT_STAGE_BEACON_COLORS[idx % DEFAULT_STAGE_BEACON_COLORS.length],
       weight: src.weight,
+      instrument: 'speaker',
+      spriteScale: 0.92,
     }));
   }
 
   const publicTrack = publicTrackId
     ? getSpatialTrackById(publicTrackId)
     : undefined;
-  if (publicTrack) {
+
+  // Multi-stem dry tracks render exact instrument sprites at every stem's 3D ray-trace origin
+  if (publicTrack && publicTrack.sourceKind === 'multi-stem-synth') {
     return publicTrack.stems.map((stem) => {
       const resolved = resolveStemSoundSource(
         stem,
         venue.stage,
         publicTrack.stems.length,
       );
+      const shortLabel =
+        stem.label.split('(')[0]?.trim().slice(0, 14) ?? stem.instrument;
       return {
         id: stem.id,
         label: stem.label,
+        shortLabel,
         position: resolved.position,
         colorHex: stem.colorHex,
         weight: resolved.weight,
+        instrument: stem.instrument,
       };
     });
   }
 
-  const sourceList =
-    config.soundSourceMode === 'solo'
-      ? venue.stage.soloSources
-      : venue.stage.orchestraSources;
+  // Solo mode displays the soloist/piano marker downstage center
+  if (config.soundSourceMode === 'solo') {
+    return venue.stage.soloSources.map((src, idx) => ({
+      id: src.id,
+      label: src.label,
+      shortLabel: 'Soloist',
+      position: src.position,
+      colorHex:
+        DEFAULT_STAGE_BEACON_COLORS[idx % DEFAULT_STAGE_BEACON_COLORS.length],
+      weight: src.weight,
+      instrument: 'piano',
+    }));
+  }
 
-  return sourceList.map((src, idx) => ({
-    id: src.id,
-    label: src.label,
-    position: src.position,
-    colorHex:
-      DEFAULT_STAGE_BEACON_COLORS[idx % DEFAULT_STAGE_BEACON_COLORS.length],
-    weight: src.weight,
-  }));
+  // Full Symphony Orchestra recordings (Dvořák, Holst) and default Orchestra mode render the
+  // authentic 11-section symphonic orchestra layout across the stage
+  return buildSymphonicOrchestraBeacons(venue.stage);
 }
 
 export function App() {
@@ -287,6 +303,7 @@ export function App() {
   const [audioSampleRate, setAudioSampleRate] = useState<number>(44100);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDecodingUpload, setIsDecodingUpload] = useState<boolean>(false);
+  const [bakedHeadYawRad, setBakedHeadYawRad] = useState<number>(0);
 
   // HUD Surface State
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false);
@@ -312,6 +329,9 @@ export function App() {
   const outcomeTimerRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const uploadSeqRef = useRef<number>(0);
+  const liveHeadYawRef = useRef<number>(0);
+  const bakedHeadYawRef = useRef<number>(0);
+  const headYawTimerRef = useRef<number | null>(null);
   const heatmapPendingCancelRef = useRef<(() => void) | null>(null);
   const heatmapDispatchFnRef = useRef<(() => void) | null>(null);
 
@@ -327,6 +347,8 @@ export function App() {
   isDecodingUploadRef.current = isDecodingUpload;
   const searchMatchesRef = useRef(searchMatches);
   searchMatchesRef.current = searchMatches;
+  const bypassHallRef = useRef(playbackState.bypassHall);
+  bypassHallRef.current = playbackState.bypassHall;
 
   const highlightedSeatIds = useMemo(
     () => (searchMatches ? searchMatches.seats.map((s) => s.id) : []),
@@ -400,6 +422,9 @@ export function App() {
       }
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+      }
+      if (headYawTimerRef.current !== null) {
+        window.clearTimeout(headYawTimerRef.current);
       }
     };
   }, []);
@@ -482,10 +507,39 @@ export function App() {
           }
         },
         onHeadYawOffsetChange: (deltaYawRad) => {
-          audioEngineRef.current?.setHeadYawOffsetRad(deltaYawRad);
+          if (cancelled) return;
+          liveHeadYawRef.current = deltaYawRad;
+          // In Dry bypass mode the rotated convolver is bypassed, so pan directly by full live yaw;
+          // in In-Seat mode pan only by residual delta beyond the currently baked binaural RIR yaw.
+          const effectivePanDelta = bypassHallRef.current
+            ? deltaYawRad
+            : deltaYawRad - bakedHeadYawRef.current;
+          audioEngineRef.current?.setHeadYawOffsetRad(effectivePanDelta);
+          if (headYawTimerRef.current !== null) {
+            window.clearTimeout(headYawTimerRef.current);
+          }
+          // Debounced true binaural RIR re-synthesis once head rotation settles > ~7°
+          headYawTimerRef.current = window.setTimeout(() => {
+            headYawTimerRef.current = null;
+            if (Math.abs(liveHeadYawRef.current - bakedHeadYawRef.current) > 0.12) {
+              setBakedHeadYawRad(liveHeadYawRef.current);
+            }
+          }, 150);
         },
         onCameraModeChange: (mode) => {
-          if (!cancelled) setCameraMode(mode);
+          if (!cancelled) {
+            setCameraMode(mode);
+            if (mode === 'overview') {
+              if (headYawTimerRef.current !== null) {
+                window.clearTimeout(headYawTimerRef.current);
+                headYawTimerRef.current = null;
+              }
+              liveHeadYawRef.current = 0;
+              bakedHeadYawRef.current = 0;
+              setBakedHeadYawRad(0);
+              audioEngineRef.current?.setHeadYawOffsetRad(0);
+            }
+          }
         },
         onTelemetryUpdate: (next) => {
           if (!cancelled) setTelemetry(next);
@@ -570,7 +624,27 @@ export function App() {
     });
   }, [showRays, validSeatAnalysis, engineReadyTick]);
 
-  // Auto-run seat + multi-stem ray-traced binaural acoustic simulation
+  // Reset baked head-yaw offset cleanly whenever seat or venue changes
+  useEffect(() => {
+    if (headYawTimerRef.current !== null) {
+      window.clearTimeout(headYawTimerRef.current);
+      headYawTimerRef.current = null;
+    }
+    liveHeadYawRef.current = 0;
+    bakedHeadYawRef.current = 0;
+    setBakedHeadYawRad(0);
+    audioEngineRef.current?.setHeadYawOffsetRad(0);
+  }, [venue.id, selectedSeatId]);
+
+  // Keep headPanner aligned when toggling between In-Seat (rotated RIR) and Dry bypass
+  useEffect(() => {
+    const panDelta = playbackState.bypassHall
+      ? liveHeadYawRef.current
+      : liveHeadYawRef.current - bakedHeadYawRef.current;
+    audioEngineRef.current?.setHeadYawOffsetRad(panDelta);
+  }, [playbackState.bypassHall]);
+
+  // Auto-run seat ISO 3382-1 analysis at neutral seated yaw (stable across POV head-look)
   useEffect(() => {
     const client = acousticClientRef.current;
     if (!client || !selectedSeatId) return;
@@ -579,78 +653,115 @@ export function App() {
     setIsSimulatingSeat(true);
     setSimulationError(null);
 
-    const publicTrack = activePublicTrackId
-      ? getSpatialTrackById(activePublicTrackId)
-      : undefined;
-
-    const resolvedStems =
-      publicTrack &&
-      publicTrack.sourceKind === 'multi-stem-synth' &&
-      publicTrack.stems.length > 1
-        ? publicTrack.stems.map((stem) => ({
-            stemId: stem.id,
-            source: resolveStemSoundSource(
-              stem,
-              venue.stage,
-              publicTrack.stems.length,
-            ),
-          }))
-        : null;
-
-    const runSimulation = async () => {
-      // Main seat acoustic metrics always respect acousticConfig.soundSourceMode
-      // (matching Compare A/B & venue heatmap), while multi-stem tracks synthesize
-      // per-instrument positioned RIRs in parallel for real spatial playback.
-      const seatPromise = client.simulateSeat({
+    client
+      .simulateSeat({
         venueId: venue.id,
         seatId: selectedSeatId,
         config: debouncedSeatConfig,
         sampleRate: audioSampleRate,
         rayCount: 360,
+      })
+      .then((seatRir) => {
+        if (cancelled) return;
+        setSeatAnalysis(seatRir.analysis);
+        setIsSimulatingSeat(false);
+        // Store as fallback only so active True-Stereo 2×2 / multi-stem playback RIRs are never stomped
+        audioEngineRef.current?.setFallbackRir(seatRir);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setIsSimulatingSeat(false);
+        setSimulationError(
+          err instanceof Error ? err.message : 'Acoustic simulation failed.',
+        );
       });
 
-      if (resolvedStems && resolvedStems.length > 0) {
-        const [seatRir, stemRirs] = await Promise.all([
-          seatPromise,
-          client.simulateStems({
-            venueId: venue.id,
-            seatId: selectedSeatId,
-            config: debouncedSeatConfig,
-            sampleRate: audioSampleRate,
-            stems: resolvedStems,
-          }),
-        ]);
-        if (cancelled) return;
-        setSeatAnalysis(seatRir.analysis);
-        setIsSimulatingSeat(false);
-        audioEngineRef.current?.applyRir(seatRir);
-        audioEngineRef.current?.applyStemRirs(stemRirs);
-      } else {
-        const seatRir = await seatPromise;
-        if (cancelled) return;
-        setSeatAnalysis(seatRir.analysis);
-        setIsSimulatingSeat(false);
-        audioEngineRef.current?.applyRir(seatRir);
-      }
+    return () => {
+      cancelled = true;
     };
+  }, [venue, selectedSeatId, debouncedSeatConfig, audioSampleRate]);
 
-    runSimulation().catch((err: unknown) => {
-      if (cancelled) return;
-      setIsSimulatingSeat(false);
-      setSimulationError(
-        err instanceof Error ? err.message : 'Acoustic simulation failed.',
-      );
-    });
+  // Auto-run True-Stereo 2×2 / multi-stem binaural playback RIRs at live head-tracked yaw
+  useEffect(() => {
+    const client = acousticClientRef.current;
+    if (!client || !selectedSeatId) return;
+
+    let cancelled = false;
+    const activeSeat = seatIndex.get(selectedSeatId);
+    const effectiveListenerYawRad = activeSeat
+      ? computeSeatedListenerYaw(activeSeat, venue) + bakedHeadYawRad
+      : undefined;
+
+    const publicTrack = activePublicTrackId
+      ? getSpatialTrackById(activePublicTrackId)
+      : undefined;
+
+    // Multi-stem tracks (including 1-stem Solo Bach Cello) synthesize exact per-instrument RIRs.
+    // Full-length stereo orchestral recordings & uploaded stereo files synthesize a True-Stereo
+    // 2×2 Left/Right stage matrix (eliminating 4-source comb filtering and restoring cross-ear ILD/ITD).
+    const isMultiStemTrack =
+      Boolean(publicTrack) &&
+      publicTrack!.sourceKind === 'multi-stem-synth' &&
+      publicTrack!.stems.length >= 1;
+
+    const isLiveHallRecording =
+      publicTrack?.sourceKind === 'public-domain-recording';
+
+    const playbackStems = isMultiStemTrack
+      ? publicTrack!.stems.map((stem) => ({
+          stemId: stem.id,
+          source: resolveStemSoundSource(
+            stem,
+            venue.stage,
+            publicTrack!.stems.length,
+          ),
+        }))
+      : resolveStereoStageSources(
+          venue.stage,
+          debouncedSeatConfig.soundSourceMode,
+        );
+
+    // Compensate diffuse late tail gently for already-reverberant concert hall recordings
+    // while keeping 100% of directivity, early reflections, canopy/overhang shading, and ITD/ILD.
+    const playbackTailGainScale = isLiveHallRecording ? 0.42 : 1.0;
+
+    client
+      .simulateStems({
+        venueId: venue.id,
+        seatId: selectedSeatId,
+        config: debouncedSeatConfig,
+        sampleRate: audioSampleRate,
+        stems: playbackStems,
+        tailGainScale: playbackTailGainScale,
+        listenerYawRad: effectiveListenerYawRad,
+      })
+      .then((stemRirs) => {
+        if (cancelled) return;
+        bakedHeadYawRef.current = bakedHeadYawRad;
+        audioEngineRef.current?.applyStemRirs(stemRirs);
+        // In In-Seat mode, smoothly zero out temporary drag pan as the rotated binaural RIR crossfades in;
+        // in Dry bypass mode keep live pan intact so dry audio doesn't snap back to center.
+        if (!bypassHallRef.current) {
+          audioEngineRef.current?.setHeadYawOffsetRad(
+            liveHeadYawRef.current - bakedHeadYawRad,
+          );
+        }
+      })
+      .catch(() => {
+        // Primary seatRir fallback remains active if stem RIR update fails
+      });
 
     return () => {
       cancelled = true;
     };
   }, [
     venue,
+    seatIndex,
     selectedSeatId,
     debouncedSeatConfig,
     activePublicTrackId,
     audioSampleRate,
+    bakedHeadYawRad,
   ]);
 
   // Keep pinned Seat A & Seat B analyses updated using identical rayCount & config

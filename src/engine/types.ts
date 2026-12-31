@@ -43,12 +43,30 @@ export const DEFAULT_GRAPHICS_SETTINGS: GraphicsSettings = Object.freeze({
   reducedMotion: false,
 });
 
+export type StageInstrumentKind =
+  | 'conductor'
+  | 'violin'
+  | 'viola'
+  | 'cello'
+  | 'double-bass'
+  | 'harp'
+  | 'flute'
+  | 'woodwinds'
+  | 'horn'
+  | 'brass'
+  | 'timpani'
+  | 'piano'
+  | 'speaker';
+
 export interface StageSoundSourceBeacon {
   readonly id: string;
   readonly label: string;
+  readonly shortLabel?: string;
   readonly position: Vec3;
   readonly colorHex?: string;
   readonly weight?: number;
+  readonly instrument?: StageInstrumentKind;
+  readonly spriteScale?: number;
 }
 
 export interface AcousticVisualState {

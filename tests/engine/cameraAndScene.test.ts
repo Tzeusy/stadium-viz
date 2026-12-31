@@ -1,7 +1,9 @@
 import * as THREE from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
 import {
+  buildSymphonicOrchestraBeacons,
   CameraRig,
+  colorWithAlpha,
   computeAudienceLayout,
   computeFloorRiserLayout,
   ProceduralMaterialLibrary,
@@ -426,5 +428,101 @@ describe('3D Engine CameraRig & Venue Riser Invariants', () => {
     builder.dispose();
     materialLib.dispose();
     expect(violations).toEqual([]);
+  });
+
+  it('places authentic 11-section orchestral instrument sprites inside stage bounds across all 9 venues and disposes cleanly', () => {
+    const materialLib = new ProceduralMaterialLibrary(2);
+    const builder = new VenueSceneBuilder(materialLib);
+    const scene = new THREE.Scene();
+
+    for (const summary of listVenues()) {
+      const venue = getVenueById(summary.id)!;
+      const beacons = buildSymphonicOrchestraBeacons(venue.stage);
+      expect(beacons.length).toBe(11);
+
+      const halfStageW = venue.stage.widthM / 2;
+      const stageRearZ = venue.stage.frontEdgeZ - venue.stage.depthM;
+      for (const b of beacons) {
+        expect(Math.abs(b.position.x)).toBeLessThan(halfStageW);
+        expect(b.position.z).toBeGreaterThan(stageRearZ);
+        expect(b.position.z).toBeLessThan(venue.stage.frontEdgeZ);
+        expect(b.position.y).toBeGreaterThan(venue.stage.heightM);
+        expect(b.instrument).toBeDefined();
+      }
+
+      // Authentic symphonic seating geometry: Violins I stage-left, Cellos & Basses stage-right,
+      // Conductor downstage center, Timpani upstage rear
+      const conductor = beacons.find((b) => b.id === 'orch-conductor')!;
+      const violins1 = beacons.find((b) => b.id === 'orch-violins-1')!;
+      const cellos = beacons.find((b) => b.id === 'orch-cellos')!;
+      const basses = beacons.find((b) => b.id === 'orch-double-basses')!;
+      const timpani = beacons.find((b) => b.id === 'orch-timpani')!;
+      expect(violins1.position.x).toBeLessThan(-1);
+      expect(cellos.position.x).toBeGreaterThan(1);
+      expect(basses.position.x).toBeGreaterThan(cellos.position.x - 0.1);
+      expect(conductor.position.z).toBeGreaterThan(timpani.position.z);
+    }
+
+    // Verify 3D Sprite attachment, singleton geometry protection, piano visibility & clean disposal
+    const esplanade = getVenueById('esplanade-concert-hall')!;
+    builder.buildVenue(esplanade, scene);
+    const beaconGroup = builder.root.getObjectByName('StageSoundBeacons');
+    expect(beaconGroup).toBeDefined();
+    let spriteCount = 0;
+    let firstSpriteGeo: THREE.BufferGeometry | null = null;
+    beaconGroup!.traverse((obj) => {
+      if (obj instanceof THREE.Sprite) {
+        spriteCount += 1;
+        if (!firstSpriteGeo) firstSpriteGeo = obj.geometry;
+      }
+    });
+    expect(spriteCount).toBe(11);
+    expect(firstSpriteGeo).not.toBeNull();
+
+    // Global THREE.Sprite._geometry singleton must NEVER be disposed during rebuilds or dispose()
+    let spriteGeoDisposeEvents = 0;
+    const onSpriteGeoDispose = () => {
+      spriteGeoDisposeEvents += 1;
+    };
+    firstSpriteGeo!.addEventListener('dispose', onSpriteGeoDispose);
+
+    // Full symphonic Orchestra hides GrandPianoSlot so Conductor podium never clips into piano
+    const pianoSlot = builder.root.getObjectByName('GrandPianoSlot');
+    expect(pianoSlot).toBeDefined();
+    expect(pianoSlot!.visible).toBe(false);
+
+    // Solo mode shows GrandPianoSlot; PA Array hides it
+    builder.setSoundSourceMode('solo');
+    expect(pianoSlot!.visible).toBe(true);
+    builder.setAudioEnergy(0.7);
+    builder.update(0.016, 1.0);
+    builder.setSoundSourceMode('pa-line-array');
+    expect(pianoSlot!.visible).toBe(false);
+    builder.update(0.016, 1.1);
+
+    // Custom piano beacon in orchestra mode re-enables GrandPianoSlot cleanly
+    builder.setSoundSourceMode('orchestra');
+    builder.setStageSoundSources([
+      {
+        id: 'satie-piano',
+        label: 'Concert Grand Piano',
+        instrument: 'piano',
+        position: { x: -3, y: 2, z: -4 },
+        colorHex: '#f80',
+      },
+    ]);
+    expect(pianoSlot!.visible).toBe(true);
+
+    // colorWithAlpha safely handles 3-char hex, 6-char hex, 8-char hex, named colors, and rgb()
+    expect(colorWithAlpha('#f80', 0.5)).toBe('rgba(255, 136, 0, 0.5)');
+    expect(colorWithAlpha('#f5b041', 0.33)).toMatch(/^rgba\(\d+, \d+, \d+, 0\.33\)$/);
+    expect(colorWithAlpha('#f5b041cc', 0.8)).toMatch(/^rgba\(\d+, \d+, \d+, 0\.8\)$/);
+    expect(colorWithAlpha('gold', 0.6)).toMatch(/^rgba\(\d+, \d+, \d+, 0\.6\)$/);
+    expect(colorWithAlpha('rgb(10, 20, 30)', 0.4)).toBe('rgba(10, 20, 30, 0.4)');
+
+    builder.dispose();
+    materialLib.dispose();
+    firstSpriteGeo!.removeEventListener('dispose', onSpriteGeoDispose);
+    expect(spriteGeoDisposeEvents).toBe(0);
   });
 });

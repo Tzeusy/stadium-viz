@@ -97,11 +97,17 @@ export function AudioDeck({
 
   const stemBadgeLabel = selectedPublicTrack
     ? selectedPublicTrack.sourceKind === 'public-domain-recording'
-      ? 'Full Orch'
+      ? '2×2 Orch'
       : `${selectedPublicTrack.stems.length} ${
           selectedPublicTrack.stems.length === 1 ? 'stem' : 'stems'
         }`
-    : 'Stereo';
+    : '2×2 Stereo';
+
+  const stemBadgeTitle = selectedPublicTrack
+    ? selectedPublicTrack.sourceKind === 'public-domain-recording'
+      ? 'True-Stereo 2×2 binaural stage matrix (late-tail compensated for live concert hall recording)'
+      : 'Bone-dry multi-stem tracks individually ray-traced from each instrument’s exact 3D stage position'
+    : 'True-Stereo 2×2 binaural stage matrix for uploaded audio';
 
   const isPendingTrackSwitch =
     Boolean(activePublicTrackId) &&
@@ -418,7 +424,9 @@ export function AudioDeck({
             />
           </div>
 
-          <span className="stem-count-pill">{stemBadgeLabel}</span>
+          <span className="stem-count-pill" title={stemBadgeTitle}>
+            {stemBadgeLabel}
+          </span>
 
           <input
             ref={fileInputRef}

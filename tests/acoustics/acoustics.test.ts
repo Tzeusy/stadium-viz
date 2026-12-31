@@ -16,6 +16,7 @@ import {
   generateDryConcertSample,
   PUBLIC_DOMAIN_SPATIAL_TRACKS,
   resolveStemSoundSource,
+  resolveStereoStageSources,
   SpatialAudioEngine,
   synthesizeSpatialTrackStems,
 } from '../../src/audio';
@@ -239,6 +240,7 @@ function createFakeAudioContext() {
   let resumed = 0;
   const panners: Array<{ pan: ReturnType<typeof createParam> }> = [];
   const convolvers: Array<{ normalize: boolean; buffer: unknown }> = [];
+  const splitters: Array<{ channels: number; connections: number; disconnected: boolean }> = [];
   const startedSources: Array<{ startWhen: number; offset: number; stopped: boolean }> = [];
 
   const ctx = {
@@ -265,6 +267,21 @@ function createFakeAudioContext() {
       const c = { normalize: true, buffer: null as unknown, connect() {}, disconnect() {} };
       convolvers.push(c);
       return c;
+    },
+    createChannelSplitter(channels = 2) {
+      const s = {
+        channels,
+        connections: 0,
+        disconnected: false,
+        connect() {
+          this.connections += 1;
+        },
+        disconnect() {
+          this.disconnected = true;
+        },
+      };
+      splitters.push(s);
+      return s;
     },
     createAnalyser() {
       return {
@@ -315,6 +332,7 @@ function createFakeAudioContext() {
     ctx: ctx as unknown as AudioContext,
     panners,
     convolvers,
+    splitters,
     startedSources,
     getClosed: () => closed,
     getResumed: () => resumed,
@@ -893,5 +911,203 @@ describe('Venue-agnostic acoustic ray tracer, ISO 3382-1 analysis, and spatial a
     expect(heatmap.seats['ST-H-19']!.overallScore).toBeGreaterThan(
       heatmap.seats['C3-C-E-14']!.overallScore,
     );
+  });
+
+  it('preserves multi-stem relative ToF, inverse-square loudness, seat Strength G, low-frequency diffuse IACC, RIR C80 parity, head-yaw rotation, and True-Stereo 2x2 routing', async () => {
+    const sr = 44100;
+    const frontSeat = seatIndex.get('ST-A-18')!;
+    const sweetSeat = seatIndex.get('ST-K-18')!;
+    const underSeat = seatIndex.get('FS-T-18')!;
+
+    // 1. RIR C80 matches simulated C80 closely (no -3 to -5 dB impulse energy loss)
+    // and seat-to-seat Strength G preserves fuller loudness in front rows vs under-balcony
+    const simFront = simulateSeatAcoustics(venue, frontSeat, symphonicConfig, {
+      seed: 1337,
+      rayCount: 220,
+    });
+    const simSweet = simulateSeatAcoustics(venue, sweetSeat, symphonicConfig, {
+      seed: 1337,
+      rayCount: 220,
+    });
+    const simUnder = simulateSeatAcoustics(venue, underSeat, symphonicConfig, {
+      seed: 1337,
+      rayCount: 220,
+    });
+    const rirFront = synthesizeBinauralRir(simFront, { sampleRate: sr, seed: 1337 });
+    const rirSweet = synthesizeBinauralRir(simSweet, { sampleRate: sr, seed: 1337 });
+    const rirUnder = synthesizeBinauralRir(simUnder, { sampleRate: sr, seed: 1337 });
+
+    const totalRirEnergy = (rir: ReturnType<typeof synthesizeBinauralRir>) => {
+      let sum = 0;
+      for (let i = 0; i < rir.left.length; i++) {
+        sum += 0.5 * (rir.left[i]! * rir.left[i]! + rir.right[i]! * rir.right[i]!);
+      }
+      return sum;
+    };
+    const eFront = totalRirEnergy(rirFront);
+    const eUnder = totalRirEnergy(rirUnder);
+    expect(eFront).toBeGreaterThan(eUnder * 1.4);
+
+    // Measure actual synthesized RIR C80 on sweet spot vs simulated C80
+    let firstIdx = 0;
+    for (let i = 0; i < rirSweet.left.length; i++) {
+      if (Math.abs(rirSweet.left[i]!) > 1e-3 || Math.abs(rirSweet.right[i]!) > 1e-3) {
+        firstIdx = i;
+        break;
+      }
+    }
+    const split80 = Math.min(rirSweet.left.length, firstIdx + Math.round(0.08 * sr));
+    let eEarly = 0;
+    let eLate = 0;
+    for (let i = 0; i < rirSweet.left.length; i++) {
+      const e =
+        0.5 *
+        (rirSweet.left[i]! * rirSweet.left[i]! +
+          rirSweet.right[i]! * rirSweet.right[i]!);
+      if (i < split80) eEarly += e;
+      else eLate += e;
+    }
+    const rirC80Db = 10 * Math.log10(Math.max(1e-12, eEarly) / Math.max(1e-12, eLate));
+    expect(Math.abs(rirC80Db - simSweet.analysis.c80Db)).toBeLessThan(1.5);
+
+    // 2. Physically realistic diffuse-tail IACC: warm correlated bass (<250 Hz), decorrelated highs (>1.5 kHz)
+    const tailIdx = Math.round(0.15 * sr);
+    const aLp = 1 - Math.exp((-2 * Math.PI * 250) / sr);
+    const aHp = 1 - Math.exp((-2 * Math.PI * 1500) / sr);
+    let lpL = 0, lpR = 0, eLowL = 0, eLowR = 0, cLow = 0;
+    let hpL = 0, hpR = 0, eHiL = 0, eHiR = 0, cHi = 0;
+    for (let i = tailIdx; i < rirSweet.left.length; i++) {
+      const l = rirSweet.left[i]!;
+      const r = rirSweet.right[i]!;
+      lpL += aLp * (l - lpL);
+      lpR += aLp * (r - lpR);
+      eLowL += lpL * lpL;
+      eLowR += lpR * lpR;
+      cLow += lpL * lpR;
+      hpL += aHp * (l - hpL);
+      hpR += aHp * (r - hpR);
+      const hL = l - hpL;
+      const hR = r - hpR;
+      eHiL += hL * hL;
+      eHiR += hR * hR;
+      cHi += hL * hR;
+    }
+    const iaccLow = cLow / Math.sqrt(Math.max(1e-12, eLowL * eLowR));
+    const iaccHi = cHi / Math.sqrt(Math.max(1e-12, eHiL * eHiR));
+    expect(iaccLow).toBeGreaterThan(0.35);
+    expect(Math.abs(iaccHi)).toBeLessThan(0.18);
+
+    // 3. Multi-stem shared ToF & inverse-square relative loudness from front-left seat ST-B-03
+    const client = new AcousticSimulationClient(false);
+    const ode = PUBLIC_DOMAIN_SPATIAL_TRACKS.find(
+      (t) => t.id === 'beethoven-ode-to-joy',
+    )!;
+    const stems = ode.stems.map((st) => ({
+      stemId: st.id,
+      source: resolveStemSoundSource(st, venue.stage, ode.stems.length),
+    }));
+    const stemRirs = await client.simulateStems({
+      venueId: venue.id,
+      seatId: 'ST-B-03',
+      config: symphonicConfig,
+      stems,
+      sampleRate: 22050,
+      seed: 1337,
+      rayCount: 120,
+    });
+    const peakMs = (rir: ReturnType<typeof synthesizeBinauralRir>) => {
+      let bestI = 0;
+      let bestV = 0;
+      for (let i = 0; i < rir.left.length; i++) {
+        const m = Math.max(Math.abs(rir.left[i]!), Math.abs(rir.right[i]!));
+        if (m > bestV) {
+          bestV = m;
+          bestI = i;
+        }
+      }
+      return (bestI / rir.sampleRate) * 1000;
+    };
+    const violinRir = stemRirs['ode-strings-l']!;
+    const celloRir = stemRirs['ode-cellos-r']!;
+    // Stage-left violins are ~11 m closer than stage-right cellos -> arrive > 25 ms earlier & > 2x louder
+    expect(peakMs(celloRir) - peakMs(violinRir)).toBeGreaterThan(25);
+    expect(totalRirEnergy(violinRir)).toBeGreaterThan(totalRirEnergy(celloRir) * 2.0);
+
+    // 4. Tail-gain compensation reduces late tail energy cleanly for already-reverberant live hall recordings
+    const rirFullTail = synthesizeBinauralRir(simSweet, {
+      sampleRate: 22050,
+      seed: 7,
+      tailGainScale: 1.0,
+    });
+    const rirCompTail = synthesizeBinauralRir(simSweet, {
+      sampleRate: 22050,
+      seed: 7,
+      tailGainScale: 0.42,
+    });
+    const tailRatio = (rir: ReturnType<typeof synthesizeBinauralRir>) => {
+      const s = Math.round(0.08 * rir.sampleRate);
+      let e0 = 0;
+      let e1 = 0;
+      for (let i = 0; i < rir.left.length; i++) {
+        const e = rir.left[i]! * rir.left[i]! + rir.right[i]! * rir.right[i]!;
+        if (i < s) e0 += e;
+        else e1 += e;
+      }
+      return e0 / Math.max(1e-12, e1);
+    };
+    expect(tailRatio(rirCompTail)).toBeGreaterThan(tailRatio(rirFullTail) * 1.4);
+
+    // 5. True head-yaw binaural rotation shifts frontal soloist toward right ear on left turn (+yaw)
+    const soloCfg: AcousticRuntimeConfig = {
+      ...symphonicConfig,
+      soundSourceMode: 'solo',
+    };
+    const baseYaw = computeSeatedListenerYaw(sweetSeat, venue);
+    const turnedLeftRir = await client.simulateSeat({
+      venueId: venue.id,
+      seatId: sweetSeat.id,
+      config: soloCfg,
+      sampleRate: 22050,
+      seed: 9,
+      rayCount: 120,
+      listenerYawRad: baseYaw + 0.65,
+    });
+    const win = Math.round(0.025 * 22050);
+    let eDirL = 0;
+    let eDirR = 0;
+    for (let i = 0; i < win; i++) {
+      eDirL += turnedLeftRir.left[i]! * turnedLeftRir.left[i]!;
+      eDirR += turnedLeftRir.right[i]! * turnedLeftRir.right[i]!;
+    }
+    expect(eDirR).toBeGreaterThan(eDirL * 1.6);
+    client.dispose();
+
+    // 6. True-Stereo 2×2 stage routing & zero-copy ChannelSplitterNode in SpatialAudioEngine
+    const stereoOrch = resolveStereoStageSources(venue.stage, 'orchestra');
+    expect(stereoOrch.map((s) => s.stemId)).toEqual(['stereo-l', 'stereo-r']);
+    expect(stereoOrch[0]!.source.position.x).toBeLessThan(0);
+    expect(stereoOrch[1]!.source.position.x).toBeGreaterThan(0);
+
+    const stereoPa = resolveStereoStageSources(venue.stage, 'pa-line-array');
+    expect(stereoPa[0]!.source.pan).toBeLessThan(0);
+    expect(stereoPa[1]!.source.pan).toBeGreaterThan(0);
+
+    const fake = createFakeAudioContext();
+    const audioEngine = new SpatialAudioEngine(() => fake.ctx);
+    expect(audioEngine.getState().wetMix).toBe(1.0);
+    audioEngine.loadBuiltInDemoTrack();
+    // 2 true-stereo channels ('stereo-l', 'stereo-r') × 2 dual-convolvers = 4 convolver nodes
+    expect(fake.convolvers.length).toBe(4);
+    audioEngine.applyStemRirs({ 'stereo-l': rirFront, 'stereo-r': rirSweet });
+    const buffersBeforeFallback = fake.convolvers.map((c) => c.buffer);
+    // setFallbackRir must NEVER stomp active True-Stereo 2×2 channels
+    audioEngine.setFallbackRir(rirUnder);
+    expect(fake.convolvers.map((c) => c.buffer)).toEqual(buffersBeforeFallback);
+    await audioEngine.play();
+    expect(fake.splitters.length).toBe(1);
+    expect(fake.splitters[0]!.connections).toBe(2);
+    audioEngine.pause();
+    expect(fake.splitters[0]!.disconnected).toBe(true);
+    audioEngine.dispose();
   });
 });

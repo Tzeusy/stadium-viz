@@ -12,6 +12,7 @@ export {
   type SimulateSeatOptions,
 } from './rayTracer';
 export {
+  estimateSimPerEarEnergy,
   synthesizeBinauralRir,
   type SynthesizeRirOptions,
 } from './rirSynthesizer';
