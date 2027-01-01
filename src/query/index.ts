@@ -1,6 +1,13 @@
 export {
+  formatAggregatedSeatSummary,
+  resolveAggregatedSeatExpression,
+  type AggregatedLookupResult,
+  type AggregatedSeatMappingInfo,
+} from './aggregatedSeatLookup';
+export {
   buildSuggestedQueries,
   findSeatMatches,
+  findSeatMatchPreview,
   parseNaturalLanguageQuery,
   type AcousticAdjustmentPatch,
   type AdjustAcousticsIntent,
@@ -16,6 +23,7 @@ export {
   type QueryTrackSummary,
   type RecommendationCriterion,
   type RecommendSeatIntent,
+  type SeatMatchPreview,
   type SelectSeatIntent,
   type SetAcousticPresetIntent,
   type SwitchVenueIntent,

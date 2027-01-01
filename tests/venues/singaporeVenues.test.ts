@@ -543,4 +543,69 @@ describe('Singapore National Stadium venue model', () => {
       }
     }
   });
+
+  it('declares frozen, internally consistent exact-to-aggregated seat lookup specs on both downsampled stadiums', () => {
+    for (const venue of [
+      createSingaporeIndoorStadium(),
+      createSingaporeNationalStadium(),
+    ]) {
+      const agg = venue.seatLookupAggregation;
+      expect(agg, `${venue.id} should define seatLookupAggregation`).toBeDefined();
+      expect(Object.isFrozen(agg)).toBe(true);
+      expect(Object.isFrozen(agg!.numberedSections)).toBe(true);
+      expect(Object.isFrozen(agg!.floorZones)).toBe(true);
+      expect(agg!.realWorldCapacity).toBeGreaterThan(venue.capacity.total);
+
+      const validTierSectionPairs = new Set(
+        venue.seats.map((s) => `${s.tierId}::${s.sectionId}`),
+      );
+      const validTierIds = new Set(venue.tiers.map((t) => t.id));
+      const coveredSections = new Set<number>();
+      const slicesByTarget = new Map<string, Array<readonly [number, number]>>();
+
+      for (const block of agg!.numberedSections) {
+        expect(validTierIds.has(block.targetTierId)).toBe(true);
+        const pairKey = `${block.targetTierId}::${block.targetSectionId}`;
+        expect(
+          validTierSectionPairs.has(pairKey),
+          `${venue.id} missing target pair ${pairKey}`,
+        ).toBe(true);
+        expect(block.sectionStart).toBeLessThanOrEqual(block.sectionEnd);
+        expect(block.rowOrder.length).toBeGreaterThan(0);
+        expect(block.seatsPerSectionRow).toBeGreaterThan(0);
+
+        const slice = block.targetSeatSlice ?? ([0, 1] as const);
+        expect(slice[0]).toBeGreaterThanOrEqual(0);
+        expect(slice[1]).toBeLessThanOrEqual(1);
+        expect(slice[0]).toBeLessThan(slice[1]);
+        const existingSlices = slicesByTarget.get(pairKey) ?? [];
+        for (const prev of existingSlices) {
+          const overlaps = slice[0] < prev[1] && prev[0] < slice[1];
+          expect(
+            overlaps,
+            `${venue.id} overlapping targetSeatSlice [${slice.join(',')}] vs [${prev.join(',')}] on ${pairKey}`,
+          ).toBe(false);
+        }
+        existingSlices.push(slice);
+        slicesByTarget.set(pairKey, existingSlices);
+
+        for (let s = block.sectionStart; s <= block.sectionEnd; s++) {
+          expect(
+            coveredSections.has(s),
+            `${venue.id} duplicate section ${s}`,
+          ).toBe(false);
+          coveredSections.add(s);
+        }
+      }
+
+      for (const zone of agg!.floorZones) {
+        expect(validTierIds.has(zone.targetTierId)).toBe(true);
+        expect(zone.aliases.length).toBeGreaterThan(0);
+        expect(zone.rowOrder.length).toBeGreaterThan(0);
+        expect(zone.seatsPerRow).toBeGreaterThan(0);
+        expect(zone.xSpan[0]).toBeLessThan(zone.xSpan[1]);
+        expect(zone.zSpan[0]).toBeLessThan(zone.zSpan[1]);
+      }
+    }
+  });
 });

@@ -228,6 +228,50 @@ export interface VenueCapacity {
   readonly total: number;
 }
 
+export interface AggregatedSectionBlockSpec {
+  readonly targetTierId: VenueTierId;
+  readonly targetSectionId: string;
+  readonly sectionStart: number;
+  readonly sectionEnd: number;
+  /** Direction along the modeled section's seat ordering as section numbers increase (+1 or -1). */
+  readonly alongDirection: 1 | -1;
+  /** Optional normalized sub-slice [start01, end01] within the modeled section (defaults to [0, 1]). */
+  readonly targetSeatSlice?: readonly [number, number];
+  /** Valid real-world alphabetical row sequence front-to-back (e.g. A–Z, AA–FF). */
+  readonly rowOrder: readonly string[];
+  /** Optional valid numeric row range front-to-back (e.g. Row 1–28 on Indoor Stadium Level 2). */
+  readonly numericRowRange?: { readonly min: number; readonly max: number };
+  /** Typical real-world seats per row within a single numbered section. */
+  readonly seatsPerSectionRow: number;
+  /** Optional note for near-stage / restricted-angle sections in end-stage configuration. */
+  readonly viewNote?: string;
+}
+
+export interface AggregatedFloorZoneSpec {
+  /** Case-insensitive real-world floor/standing block aliases (e.g. 'PB1', 'Pen A', 'Floor A'). */
+  readonly aliases: readonly string[];
+  readonly displayName: string;
+  readonly targetTierId: VenueTierId;
+  /** Normalized [0..1] horizontal span (left->right) within the floor tier. */
+  readonly xSpan: readonly [number, number];
+  /** Normalized [0..1] depth span (front->back) within the floor tier. */
+  readonly zSpan: readonly [number, number];
+  readonly rowOrder: readonly string[];
+  readonly numericRowRange?: { readonly min: number; readonly max: number };
+  readonly seatsPerRow: number;
+}
+
+export interface VenueSeatAggregationSpec {
+  /** Real-world full venue capacity represented by this downsampled model (e.g. 55000 or 12000). */
+  readonly realWorldCapacity: number;
+  /** Human-readable description of the real-world ticket mapping convention. */
+  readonly mappingLabel: string;
+  /** Suggested real-world ticket lookup example shown in Ctrl+K command bar. */
+  readonly sampleQuery: string;
+  readonly numberedSections: readonly AggregatedSectionBlockSpec[];
+  readonly floorZones: readonly AggregatedFloorZoneSpec[];
+}
+
 export interface VenueDefinition {
   readonly id: string;
   readonly name: string;
@@ -248,6 +292,11 @@ export interface VenueDefinition {
   readonly acousticPresets: readonly AcousticPreset[];
   readonly defaultSeatId: string;
   readonly seats: readonly Seat[];
+  /**
+   * Optional declarative mapping from full real-world venue tickets (e.g. 55,000-seat
+   * stadium sections/rows/seats) onto downsampled/aggregated modeled seats.
+   */
+  readonly seatLookupAggregation?: VenueSeatAggregationSpec;
 }
 
 export interface VenueSummary {

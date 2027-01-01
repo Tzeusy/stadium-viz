@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, CornerDownLeft, MapPin, Search, X } from 'lucide-react';
 import {
   buildSuggestedQueries,
-  findSeatMatches,
+  findSeatMatchPreview,
   parseNaturalLanguageQuery,
   type ParsedQueryIntent,
   type QueryContext,
@@ -48,10 +48,16 @@ export function QueryBar({
     [queryContext],
   );
 
-  const liveMatches = useMemo(
-    () => findSeatMatches(inputValue, queryContext.venue),
+  const livePreview = useMemo(
+    () => findSeatMatchPreview(inputValue, queryContext.venue),
     [inputValue, queryContext.venue],
   );
+  const liveMatches = livePreview.seats;
+  const liveAggregatedMapping = livePreview.aggregatedMapping;
+
+  const placeholderText = queryContext.venue.seatLookupAggregation?.sampleQuery
+    ? `Find a ticket (e.g. ${queryContext.venue.seatLookupAggregation.sampleQuery}), compare seats, or adjust acoustics...`
+    : 'Find a seat (e.g. P27, B10), compare two seats, switch venue, or adjust acoustics...';
 
   useEffect(() => {
     setActiveMatchIndex(-1);
@@ -178,6 +184,10 @@ export function QueryBar({
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     if (activeMatchIndex >= 0 && liveMatches[activeMatchIndex]) {
+      if (liveAggregatedMapping && liveMatches.length === 1) {
+        runQuery(inputValue);
+        return;
+      }
       const chosen = liveMatches[activeMatchIndex]!;
       setFeedback(null);
       setInputValue('');
@@ -228,7 +238,7 @@ export function QueryBar({
               setInputValue(e.target.value);
               setFeedback(null);
             }}
-            placeholder="Find a seat (e.g. P27, B10), compare two seats, switch venue, or adjust acoustics..."
+            placeholder={placeholderText}
             aria-label="Command input"
             autoComplete="off"
             spellCheck={false}
@@ -263,9 +273,9 @@ export function QueryBar({
               <span className="query-matches-title">
                 <MapPin size={12} strokeWidth={1.85} style={{ color: '#2dd4bf' }} />
                 <span>
-                  {liveMatches.length} matching{' '}
-                  {liveMatches.length === 1 ? 'seat' : 'seats'} in{' '}
-                  {queryContext.venue.name}
+                  {liveAggregatedMapping
+                    ? `Mapped ${liveAggregatedMapping.queriedLabel} (~${liveAggregatedMapping.downscaleRatio}:1 aggregated seat)`
+                    : `${liveMatches.length} matching ${liveMatches.length === 1 ? 'seat' : 'seats'} in ${queryContext.venue.name}`}
                 </span>
               </span>
               {liveMatches.length > 1 ? (
@@ -292,6 +302,10 @@ export function QueryBar({
                     className={`query-match-row ${isSelectedRow ? 'is-focused' : ''}`}
                     onMouseEnter={() => setActiveMatchIndex(idx)}
                     onClick={() => {
+                      if (liveAggregatedMapping && liveMatches.length === 1) {
+                        runQuery(inputValue);
+                        return;
+                      }
                       setFeedback(null);
                       setInputValue('');
                       setActiveMatchIndex(-1);
@@ -308,6 +322,11 @@ export function QueryBar({
                 );
               })}
             </div>
+            {liveAggregatedMapping?.note && (
+              <div className="query-matches-hint">
+                Note: {liveAggregatedMapping.note.trim().replace(/\.+$/, '')}.
+              </div>
+            )}
           </div>
         )}
 

@@ -11,6 +11,7 @@ import type {
 import {
   buildSuggestedQueries,
   findSeatMatches,
+  findSeatMatchPreview,
   parseNaturalLanguageQuery,
   type QueryContext,
   type QueryTrackSummary,
@@ -1642,6 +1643,720 @@ describe('Natural-language seat & hall query parser (Esplanade + venue-agnostic)
       if (etFoyer.type === 'select-seat') {
         expect(etFoyer.seat.tierId).toBe('foyer-stalls');
       }
+    });
+  });
+
+  describe('10. Exact-to-aggregated stadium seat lookups (National Stadium & Indoor Stadium)', () => {
+    const national = createSingaporeNationalStadium();
+    const indoor = createSingaporeIndoorStadium();
+    const realVenues = listVenues();
+
+    const nationalCtx: QueryContext = {
+      venue: national,
+      availableVenues: realVenues,
+      availableTracks: SAMPLE_TRACKS,
+    };
+    const indoorCtx: QueryContext = {
+      venue: indoor,
+      availableVenues: realVenues,
+      availableTracks: SAMPLE_TRACKS,
+    };
+
+    it('maps real Singapore National Stadium sections (101–150, 401–450, 601–650) and floor zones accurately', () => {
+      // Dead-center sections across all 3 bowl tiers
+      const centerCases: ReadonlyArray<{
+        query: string;
+        expectedSection: string;
+        expectedTier: string;
+      }> = [
+        {
+          query: 'Section 127 Row H Seat 15',
+          expectedSection: 'LT-C',
+          expectedTier: 'lower-tier',
+        },
+        {
+          query: 'Section 424 Row M Seat 15',
+          expectedSection: 'MT-C',
+          expectedTier: 'mid-tier',
+        },
+        {
+          query: 'Section 425 Row M Seat 15',
+          expectedSection: 'MT-C',
+          expectedTier: 'mid-tier',
+        },
+        {
+          query: 'Section 626 Row P Seat 15',
+          expectedSection: 'UT-C',
+          expectedTier: 'upper-tier',
+        },
+      ];
+      for (const tc of centerCases) {
+        const res = parseNaturalLanguageQuery(tc.query, nationalCtx);
+        expect(res.type, tc.query).toBe('select-seat');
+        if (res.type === 'select-seat') {
+          expect(res.matchKind).toBe('aggregated');
+          expect(res.seat.sectionId).toBe(tc.expectedSection);
+          expect(res.seat.tierId).toBe(tc.expectedTier);
+          expect(Math.abs(res.seat.position.x)).toBeLessThan(12);
+          expect(res.aggregatedMapping?.downscaleRatio).toBe(
+            Math.round(55000 / national.capacity.total),
+          );
+          expect(res.summary).toContain('Mapped');
+          expect(res.summary).toContain(res.seat.id);
+        }
+      }
+
+      // Left vs right flanks and rear corners preserve physical spatial orientation
+      const leftFlank = parseNaturalLanguageQuery(
+        'Section 112 Row H Seat 15',
+        nationalCtx,
+      );
+      const rightFlank = parseNaturalLanguageQuery(
+        'Section 140 Row H Seat 15',
+        nationalCtx,
+      );
+      expect(leftFlank.type).toBe('select-seat');
+      expect(rightFlank.type).toBe('select-seat');
+      if (
+        leftFlank.type === 'select-seat' &&
+        rightFlank.type === 'select-seat'
+      ) {
+        expect(leftFlank.seat.sectionId).toBe('LT-L');
+        expect(leftFlank.seat.position.x).toBeLessThan(-20);
+        expect(rightFlank.seat.sectionId).toBe('LT-R');
+        expect(rightFlank.seat.position.x).toBeGreaterThan(20);
+      }
+
+      const cornerL = parseNaturalLanguageQuery(
+        'Section 120 Row H Seat 15',
+        nationalCtx,
+      );
+      const cornerR = parseNaturalLanguageQuery(
+        'Section 134 Row H Seat 15',
+        nationalCtx,
+      );
+      expect(cornerL.type).toBe('select-seat');
+      expect(cornerR.type).toBe('select-seat');
+      if (cornerL.type === 'select-seat' && cornerR.type === 'select-seat') {
+        expect(cornerL.seat.sectionId).toBe('LT-CL');
+        expect(cornerL.seat.position.x).toBeLessThan(-15);
+        expect(cornerR.seat.sectionId).toBe('LT-CR');
+        expect(cornerR.seat.position.x).toBeGreaterThan(15);
+      }
+
+      // Extreme near-stage side sections on BOTH left and right map to the front near-stage edge with a viewNote
+      const nearLeft = parseNaturalLanguageQuery(
+        'Section 103 Row D Seat 8',
+        nationalCtx,
+      );
+      const nearRight = parseNaturalLanguageQuery(
+        'Section 148 Row D Seat 8',
+        nationalCtx,
+      );
+      const nearMidRight = parseNaturalLanguageQuery(
+        'Section 449 Row D Seat 8',
+        nationalCtx,
+      );
+      for (const [res, expectedSec, sign] of [
+        [nearLeft, 'LT-L', -1],
+        [nearRight, 'LT-R', 1],
+        [nearMidRight, 'MT-R', 1],
+      ] as const) {
+        expect(res.type).toBe('select-seat');
+        if (res.type === 'select-seat') {
+          expect(res.seat.sectionId).toBe(expectedSec);
+          expect(res.seat.position.x * sign).toBeGreaterThan(20);
+          expect(res.seat.position.z).toBeLessThan(4);
+          expect(res.aggregatedMapping?.note).toMatch(/near-stage/i);
+          expect(res.summary).toContain('Note:');
+        }
+      }
+
+      // Many-to-one aggregation: adjacent real seats map deterministically to the same aggregated seat
+      const s14 = parseNaturalLanguageQuery(
+        'Section 424 Row M Seat 14',
+        nationalCtx,
+      );
+      const s15 = parseNaturalLanguageQuery(
+        'Section 424 Row M Seat 15',
+        nationalCtx,
+      );
+      expect(s14.type).toBe('select-seat');
+      expect(s15.type).toBe('select-seat');
+      if (s14.type === 'select-seat' && s15.type === 'select-seat') {
+        expect(s14.seat.id).toBe(s15.seat.id);
+        expect(s14.aggregatedMapping?.queriedLabel).toBe(
+          'Section 424 Row M Seat 14',
+        );
+        expect(s15.aggregatedMapping?.queriedLabel).toBe(
+          'Section 424 Row M Seat 15',
+        );
+      }
+
+      // Monotonicity: row depth A -> M -> Z moves front to back; CCW bowl sweep moves continuously
+      const rowA = parseNaturalLanguageQuery(
+        'Section 424 Row A Seat 15',
+        nationalCtx,
+      );
+      const rowM = parseNaturalLanguageQuery(
+        'Section 424 Row M Seat 15',
+        nationalCtx,
+      );
+      const rowZ = parseNaturalLanguageQuery(
+        'Section 424 Row Z Seat 15',
+        nationalCtx,
+      );
+      expect(rowA.type).toBe('select-seat');
+      expect(rowM.type).toBe('select-seat');
+      expect(rowZ.type).toBe('select-seat');
+      if (
+        rowA.type === 'select-seat' &&
+        rowM.type === 'select-seat' &&
+        rowZ.type === 'select-seat'
+      ) {
+        expect(rowA.seat.row).toBe('A');
+        expect(rowZ.seat.row).toBe('H');
+        expect(rowA.seat.position.z).toBeLessThan(rowM.seat.position.z);
+        expect(rowM.seat.position.z).toBeLessThan(rowZ.seat.position.z);
+      }
+
+      const ccw106 = parseNaturalLanguageQuery(
+        'Section 106 Row D Seat 16',
+        nationalCtx,
+      );
+      const ccw112 = parseNaturalLanguageQuery(
+        'Section 112 Row D Seat 16',
+        nationalCtx,
+      );
+      const ccw118 = parseNaturalLanguageQuery(
+        'Section 118 Row D Seat 16',
+        nationalCtx,
+      );
+      expect(ccw106.type).toBe('select-seat');
+      expect(ccw112.type).toBe('select-seat');
+      expect(ccw118.type).toBe('select-seat');
+      if (
+        ccw106.type === 'select-seat' &&
+        ccw112.type === 'select-seat' &&
+        ccw118.type === 'select-seat'
+      ) {
+        expect(ccw106.seat.position.z).toBeLessThan(ccw112.seat.position.z);
+        expect(ccw112.seat.position.z).toBeLessThan(ccw118.seat.position.z);
+      }
+
+      const ccw136 = parseNaturalLanguageQuery(
+        'Section 136 Row D Seat 16',
+        nationalCtx,
+      );
+      const ccw140 = parseNaturalLanguageQuery(
+        'Section 140 Row D Seat 16',
+        nationalCtx,
+      );
+      const ccw144 = parseNaturalLanguageQuery(
+        'Section 144 Row D Seat 16',
+        nationalCtx,
+      );
+      expect(ccw136.type).toBe('select-seat');
+      expect(ccw140.type).toBe('select-seat');
+      expect(ccw144.type).toBe('select-seat');
+      if (
+        ccw136.type === 'select-seat' &&
+        ccw140.type === 'select-seat' &&
+        ccw144.type === 'select-seat'
+      ) {
+        expect(ccw136.seat.position.z).toBeGreaterThan(ccw140.seat.position.z);
+        expect(ccw140.seat.position.z).toBeGreaterThan(ccw144.seat.position.z);
+      }
+
+      // Syntax variants including Row R / Row S compact shorthands, spaced dashes, glued S/Seat markers, and lead-in verbs
+      const syntaxVariants = [
+        'Sec 424 M15',
+        '424 M15',
+        '424-M-15',
+        '424 - M15',
+        'Section 424 - Row M Seat 15',
+        'Section 424 Row M S15',
+        'Section 424 M S15',
+        'Section 424 Row M Seat-15',
+        'go to Section 424 Row M Seat 15',
+      ];
+      const canonical424 = parseNaturalLanguageQuery(
+        'Section 424 Row M Seat 15',
+        nationalCtx,
+      );
+      expect(canonical424.type).toBe('select-seat');
+      for (const variant of syntaxVariants) {
+        const res = parseNaturalLanguageQuery(variant, nationalCtx);
+        expect(res.type, variant).toBe('select-seat');
+        if (
+          res.type === 'select-seat' &&
+          canonical424.type === 'select-seat'
+        ) {
+          expect(res.seat.id, variant).toBe(canonical424.seat.id);
+        }
+      }
+
+      // Row R and Row S compact AND hyphenated shorthands must NOT be hijacked by "r"/"s" prefixes
+      const sec424R15 = parseNaturalLanguageQuery('Sec 424 R15', nationalCtx);
+      const sec424S12 = parseNaturalLanguageQuery('Sec 424 S12', nationalCtx);
+      const hyphen424R15 = parseNaturalLanguageQuery('424-R-15', nationalCtx);
+      const hyphen424R28 = parseNaturalLanguageQuery('424-R-28', nationalCtx);
+      const hyphen424S15 = parseNaturalLanguageQuery('424-S-15', nationalCtx);
+      const pb1HyphenR15 = parseNaturalLanguageQuery('PB1-R-15', nationalCtx);
+      const pb1HyphenS15 = parseNaturalLanguageQuery('PB1-S-15', nationalCtx);
+      const pb1HyphenNum = parseNaturalLanguageQuery('PB1-15-12', nationalCtx);
+      for (const [res, expRow, expSeat] of [
+        [sec424R15, 'R', 15],
+        [sec424S12, 'S', 12],
+        [hyphen424R15, 'R', 15],
+        [hyphen424R28, 'R', 28],
+        [hyphen424S15, 'S', 15],
+        [pb1HyphenR15, 'R', 15],
+        [pb1HyphenS15, 'S', 15],
+        [pb1HyphenNum, '15', 12],
+      ] as const) {
+        expect(res.type, `Row ${expRow} Seat ${expSeat}`).toBe('select-seat');
+        if (res.type === 'select-seat') {
+          expect(res.aggregatedMapping?.realRow).toBe(expRow);
+          expect(res.aggregatedMapping?.realSeatNumber).toBe(expSeat);
+        }
+      }
+
+      // Full-flank CCW monotonicity across near-stage targetSeatSlice boundaries (zero backward jump)
+      const checkFlankMonotonicZ = (
+        sections: readonly number[],
+        direction: 1 | -1,
+      ): void => {
+        let prevZ: number | null = null;
+        for (const sec of sections) {
+          const res = parseNaturalLanguageQuery(
+            `Section ${sec} Row D Seat 16`,
+            nationalCtx,
+          );
+          expect(res.type, `Section ${sec}`).toBe('select-seat');
+          if (res.type === 'select-seat') {
+            if (prevZ !== null) {
+              if (direction === 1) {
+                expect(
+                  res.seat.position.z,
+                  `Section ${sec} should not jump backward vs previous section`,
+                ).toBeGreaterThanOrEqual(prevZ - 1e-6);
+              } else {
+                expect(
+                  res.seat.position.z,
+                  `Section ${sec} should not jump backward vs previous section`,
+                ).toBeLessThanOrEqual(prevZ + 1e-6);
+              }
+            }
+            prevZ = res.seat.position.z;
+          }
+        }
+      };
+      checkFlankMonotonicZ(
+        Array.from({ length: 18 }, (_, i) => 101 + i),
+        1,
+      );
+      checkFlankMonotonicZ(
+        Array.from({ length: 15 }, (_, i) => 136 + i),
+        -1,
+      );
+      checkFlankMonotonicZ(
+        Array.from({ length: 16 }, (_, i) => 401 + i),
+        1,
+      );
+      checkFlankMonotonicZ(
+        Array.from({ length: 17 }, (_, i) => 434 + i),
+        -1,
+      );
+      checkFlankMonotonicZ(
+        Array.from({ length: 17 }, (_, i) => 601 + i),
+        1,
+      );
+      checkFlankMonotonicZ(
+        Array.from({ length: 16 }, (_, i) => 635 + i),
+        -1,
+      );
+
+      // Double-letter rows (AA–FF in Lower Tier), bare 3-digit section, and # prefix
+      const lowerAA = parseNaturalLanguageQuery(
+        'Block 114 Row AA Seat 24',
+        nationalCtx,
+      );
+      const bare424 = parseNaturalLanguageQuery('424', nationalCtx);
+      const hash626 = parseNaturalLanguageQuery('#626 Row U', nationalCtx);
+      expect(lowerAA.type).toBe('select-seat');
+      expect(bare424.type).toBe('select-seat');
+      expect(hash626.type).toBe('select-seat');
+      if (lowerAA.type === 'select-seat') {
+        expect(lowerAA.seat.sectionId).toBe('LT-L');
+        expect(lowerAA.aggregatedMapping?.realRow).toBe('AA');
+      }
+
+      // Floor / standing zones (PB1-PB6, Section PB2, Floor Block A round-trip, Pen A, Standing)
+      const pb1 = parseNaturalLanguageQuery('PB1 Row C Seat 5', nationalCtx);
+      const pb1SpacedDash = parseNaturalLanguageQuery(
+        'PB1 - Row C Seat 5',
+        nationalCtx,
+      );
+      const pb3 = parseNaturalLanguageQuery('PB3 Row C Seat 5', nationalCtx);
+      const secPb2 = parseNaturalLanguageQuery('Section PB2 C8', nationalCtx);
+      const floorBlockA = parseNaturalLanguageQuery(
+        'Floor Block A Row C Seat 5',
+        nationalCtx,
+      );
+      const standing = parseNaturalLanguageQuery('Standing', nationalCtx);
+      expect(pb1.type).toBe('select-seat');
+      expect(pb1SpacedDash.type).toBe('select-seat');
+      expect(pb3.type).toBe('select-seat');
+      expect(secPb2.type).toBe('select-seat');
+      expect(floorBlockA.type).toBe('select-seat');
+      expect(standing.type).toBe('select-seat');
+      if (
+        pb1.type === 'select-seat' &&
+        pb1SpacedDash.type === 'select-seat' &&
+        pb3.type === 'select-seat' &&
+        secPb2.type === 'select-seat' &&
+        floorBlockA.type === 'select-seat'
+      ) {
+        expect(pb1.seat.tierId).toBe('pitch-floor');
+        expect(pb1.seat.position.x).toBeLessThan(-5);
+        expect(pb1SpacedDash.seat.id).toBe(pb1.seat.id);
+        expect(floorBlockA.seat.id).toBe(pb1.seat.id);
+        expect(pb3.seat.tierId).toBe('pitch-floor');
+        expect(pb3.seat.position.x).toBeGreaterThan(5);
+        expect(secPb2.seat.tierId).toBe('pitch-floor');
+        expect(Math.abs(secPb2.seat.position.x)).toBeLessThan(8);
+      }
+
+      // Bare "Floor A Seat 5" stays consistent with modeled "Floor A5" / "Floor G Seat 5"
+      const modeledFloorASeat5 = parseNaturalLanguageQuery(
+        'Floor A Seat 5',
+        nationalCtx,
+      );
+      expect(modeledFloorASeat5.type).toBe('select-seat');
+      if (modeledFloorASeat5.type === 'select-seat') {
+        expect(modeledFloorASeat5.seat.id).toBe('PF-A-05');
+        expect(modeledFloorASeat5.matchKind).not.toBe('aggregated');
+      }
+
+      // Compare two real stadium tickets transparently
+      const cmp = parseNaturalLanguageQuery(
+        'compare Section 127 Row H Seat 12 and Section 626 Row P Seat 12',
+        nationalCtx,
+      );
+      expect(cmp.type).toBe('compare-seats');
+      if (cmp.type === 'compare-seats') {
+        expect(cmp.seatA.sectionId).toBe('LT-C');
+        expect(cmp.seatB.sectionId).toBe('UT-C');
+        expect(cmp.summary).toContain('Section 127 Row H Seat 12');
+        expect(cmp.summary).toContain('Section 626 Row P Seat 12');
+        expect(cmp.summary).toContain(cmp.seatA.id);
+        expect(cmp.summary).toContain(cmp.seatB.id);
+      }
+
+      // Live search preview exposes aggregatedMapping for Command Bar UI
+      const preview = findSeatMatchPreview(
+        'Section 424 Row M Seat 15',
+        national,
+      );
+      expect(preview.seats.length).toBe(1);
+      expect(preview.aggregatedMapping?.queriedLabel).toBe(
+        'Section 424 Row M Seat 15',
+      );
+
+      // Out-of-range and negative-number refusals give actionable ranges and closestSeat
+      for (const badQuery of [
+        'Section 999 Row A Seat 1',
+        'Section 50 Row A Seat 1',
+        'Section -424 Row M Seat 15',
+        'Section 424 Row -5',
+        'Section 424 Row M Seat -15',
+        'Section 424 Seat -5',
+        'Section 424 Row ZZ Seat 1',
+        'Section 424 Row M Seat 99',
+        'Section 424 Row 0 Seat 5',
+        'PB1 Row C Seat 99',
+      ]) {
+        const res = parseNaturalLanguageQuery(badQuery, nationalCtx);
+        expect(res.type, badQuery).toBe('not-found');
+        if (res.type === 'not-found') {
+          expect(res.closestSeat).not.toBeNull();
+        }
+      }
+    });
+
+    it('maps real Singapore Indoor Stadium sections (201–236, 301–336) with numeric & letter rows and floor blocks', () => {
+      // Dead-center Level 2 (222) and Level 3 (322) with numeric rows
+      const l2Center = parseNaturalLanguageQuery(
+        'Section 222 Row 15 Seat 12',
+        indoorCtx,
+      );
+      const l3Center = parseNaturalLanguageQuery(
+        'Section 322 Row 30 Seat 12',
+        indoorCtx,
+      );
+      expect(l2Center.type).toBe('select-seat');
+      expect(l3Center.type).toBe('select-seat');
+      if (
+        l2Center.type === 'select-seat' &&
+        l3Center.type === 'select-seat'
+      ) {
+        expect(l2Center.matchKind).toBe('aggregated');
+        expect(l2Center.seat.sectionId).toBe('LB-C');
+        expect(Math.abs(l2Center.seat.position.x)).toBeLessThan(6);
+        expect(l2Center.aggregatedMapping?.realRow).toBe('15');
+        expect(l2Center.aggregatedMapping?.realSeatNumber).toBe(12);
+
+        expect(l3Center.seat.sectionId).toBe('UB-C');
+        expect(Math.abs(l3Center.seat.position.x)).toBeLessThan(6);
+        expect(l3Center.aggregatedMapping?.realRow).toBe('30');
+      }
+
+      // "Section 222 Row 15" (no seat number) must NOT split "15" into Row 1 Seat 5
+      const row15Only = parseNaturalLanguageQuery(
+        'Section 222 Row 15',
+        indoorCtx,
+      );
+      expect(row15Only.type).toBe('select-seat');
+      if (row15Only.type === 'select-seat') {
+        expect(row15Only.aggregatedMapping?.realRow).toBe('15');
+        expect(row15Only.aggregatedMapping?.realSeatNumber).toBeNull();
+      }
+
+      // Left vs right flanks, paired R/S shorthand, hyphenated numeric/S/Seat shorthand, and letter rows
+      const l2Left = parseNaturalLanguageQuery('212 Row 12 Seat 8', indoorCtx);
+      const l2Right = parseNaturalLanguageQuery('232 Row 12 Seat 8', indoorCtx);
+      const hyphenNum = parseNaturalLanguageQuery('222-15-12', indoorCtx);
+      const hyphenS = parseNaturalLanguageQuery(
+        'Section 222 Row 15 S-12',
+        indoorCtx,
+      );
+      const hyphenSeat = parseNaturalLanguageQuery(
+        'Section 222 Row 15 Seat-12',
+        indoorCtx,
+      );
+      const pairedRS = parseNaturalLanguageQuery('328 R20 S10', indoorCtx);
+      const letterRow = parseNaturalLanguageQuery(
+        'Section 222 Row M Seat 12',
+        indoorCtx,
+      );
+      expect(l2Left.type).toBe('select-seat');
+      expect(l2Right.type).toBe('select-seat');
+      expect(hyphenNum.type).toBe('select-seat');
+      expect(hyphenS.type).toBe('select-seat');
+      expect(hyphenSeat.type).toBe('select-seat');
+      expect(pairedRS.type).toBe('select-seat');
+      expect(letterRow.type).toBe('select-seat');
+      if (l2Left.type === 'select-seat' && l2Right.type === 'select-seat') {
+        expect(l2Left.seat.sectionId).toBe('LB-L');
+        expect(l2Left.seat.position.x).toBeLessThan(-15);
+        expect(l2Right.seat.sectionId).toBe('LB-R');
+        expect(l2Right.seat.position.x).toBeGreaterThan(15);
+      }
+      if (
+        hyphenNum.type === 'select-seat' &&
+        hyphenS.type === 'select-seat' &&
+        hyphenSeat.type === 'select-seat' &&
+        l2Center.type === 'select-seat'
+      ) {
+        expect(hyphenNum.seat.id).toBe(l2Center.seat.id);
+        expect(hyphenS.seat.id).toBe(l2Center.seat.id);
+        expect(hyphenSeat.seat.id).toBe(l2Center.seat.id);
+      }
+      if (pairedRS.type === 'select-seat') {
+        expect(pairedRS.seat.sectionId).toBe('UB-CR');
+        expect(pairedRS.aggregatedMapping?.realRow).toBe('20');
+        expect(pairedRS.aggregatedMapping?.realSeatNumber).toBe(10);
+      }
+
+      // Extreme near-stage side sections on both left (203) and right (236) map near front stage
+      const near203 = parseNaturalLanguageQuery(
+        'Section 203 Row 5 Seat 5',
+        indoorCtx,
+      );
+      const near236 = parseNaturalLanguageQuery(
+        'Section 236 Row 5 Seat 5',
+        indoorCtx,
+      );
+      expect(near203.type).toBe('select-seat');
+      expect(near236.type).toBe('select-seat');
+      if (near203.type === 'select-seat' && near236.type === 'select-seat') {
+        expect(near203.seat.sectionId).toBe('LB-L');
+        expect(near203.seat.position.z).toBeLessThan(2);
+        expect(near236.seat.sectionId).toBe('LB-R');
+        expect(near236.seat.position.z).toBeLessThan(2);
+        expect(near236.aggregatedMapping?.note).toMatch(/near-stage/i);
+      }
+
+      // Arena floor blocks
+      const pb2 = parseNaturalLanguageQuery('PB2 Row C Seat 8', indoorCtx);
+      const pb6 = parseNaturalLanguageQuery(
+        'Block PB6 Row P Seat 10',
+        indoorCtx,
+      );
+      expect(pb2.type).toBe('select-seat');
+      expect(pb6.type).toBe('select-seat');
+      if (pb2.type === 'select-seat' && pb6.type === 'select-seat') {
+        expect(pb2.seat.tierId).toBe('arena-floor');
+        expect(pb6.seat.tierId).toBe('arena-floor');
+        expect(pb6.seat.position.z).toBeGreaterThan(pb2.seat.position.z);
+        expect(pb6.seat.position.x).toBeGreaterThan(pb2.seat.position.x);
+      }
+
+      // Out-of-range and negative-number refusals + Indoor flank monotonicity across near-stage slice boundaries
+      for (const badQuery of [
+        'Section 222 Row 35 Seat 1',
+        'Section 222 Row -15 Seat -12',
+        'Section 322 Row 40 Seat 1',
+        'Section 500 Row 1 Seat 1',
+      ]) {
+        const res = parseNaturalLanguageQuery(badQuery, indoorCtx);
+        expect(res.type, badQuery).toBe('not-found');
+        if (res.type === 'not-found') {
+          expect(res.closestSeat).not.toBeNull();
+        }
+      }
+
+      for (const [sections, dir] of [
+        [Array.from({ length: 15 }, (_, i) => 201 + i), 1],
+        [Array.from({ length: 8 }, (_, i) => 229 + i), -1],
+        [Array.from({ length: 15 }, (_, i) => 301 + i), 1],
+        [Array.from({ length: 8 }, (_, i) => 329 + i), -1],
+      ] as const) {
+        let prevZ: number | null = null;
+        for (const sec of sections) {
+          const res = parseNaturalLanguageQuery(
+            `Section ${sec} Row 15 Seat 14`,
+            indoorCtx,
+          );
+          expect(res.type, `Indoor Section ${sec}`).toBe('select-seat');
+          if (res.type === 'select-seat') {
+            if (prevZ !== null) {
+              if (dir === 1) {
+                expect(res.seat.position.z).toBeGreaterThanOrEqual(prevZ - 1e-6);
+              } else {
+                expect(res.seat.position.z).toBeLessThanOrEqual(prevZ + 1e-6);
+              }
+            }
+            prevZ = res.seat.position.z;
+          }
+        }
+      }
+
+      // Arena floor modeled "Floor A Seat 5" stays modeled AF-A-05 while "Floor Block A Row C Seat 5" aggregates
+      const indoorModeledFloorA = parseNaturalLanguageQuery(
+        'Floor A Seat 5',
+        indoorCtx,
+      );
+      expect(indoorModeledFloorA.type).toBe('select-seat');
+      if (indoorModeledFloorA.type === 'select-seat') {
+        expect(indoorModeledFloorA.seat.id).toBe('AF-A-05');
+        expect(indoorModeledFloorA.matchKind).not.toBe('aggregated');
+      }
+      const indoorFloorBlockA = parseNaturalLanguageQuery(
+        'Floor Block A Row C Seat 5',
+        indoorCtx,
+      );
+      expect(indoorFloorBlockA.type).toBe('select-seat');
+      if (indoorFloorBlockA.type === 'select-seat') {
+        expect(indoorFloorBlockA.matchKind).toBe('aggregated');
+        expect(indoorFloorBlockA.seat.tierId).toBe('arena-floor');
+      }
+    });
+
+    it('preserves existing modeled lookups, suggestion round-trips, and strict venue-agnosticity', () => {
+      // Existing modeled stadium IDs & shorthands continue resolving directly
+      for (const [q, ctx, expectedId] of [
+        ['MT-L-B-10', nationalCtx, 'MT-L-B-10'],
+        ['PF-E-15', nationalCtx, 'PF-E-15'],
+        ['Pitch Floor A5', nationalCtx, 'PF-A-05'],
+        ['UB-C-F-17', indoorCtx, 'UB-C-F-17'],
+        ['AF-D-15', indoorCtx, 'AF-D-15'],
+        ['Lower Bowl Center B10', indoorCtx, 'LB-C-B-10'],
+      ] as const) {
+        const res = parseNaturalLanguageQuery(q, ctx);
+        expect(res.type, q).toBe('select-seat');
+        if (res.type === 'select-seat') {
+          expect(res.seat.id, q).toBe(expectedId);
+          expect(res.matchKind).not.toBe('aggregated');
+        }
+      }
+
+      // Bare 3-digit numbers outside valid section ranges are never hijacked
+      expect(parseNaturalLanguageQuery('808', nationalCtx).type).toBe('unknown');
+      expect(parseNaturalLanguageQuery('999', indoorCtx).type).toBe('unknown');
+
+      // Non-aggregated venues (e.g. Esplanade) never run stadium aggregation
+      expect(
+        parseNaturalLanguageQuery('Section 424 Row M Seat 15', esplanadeCtx).type,
+      ).toBe('not-found');
+
+      // Suggested queries on both stadiums include real-world ticket samples and round-trip cleanly
+      for (const [ctx, expectedSample] of [
+        [nationalCtx, 'Section 424 Row M Seat 15'],
+        [indoorCtx, 'Section 222 Row 15 Seat 12'],
+      ] as const) {
+        const suggestions = buildSuggestedQueries(ctx);
+        expect(suggestions).toContain(expectedSample);
+        for (const s of suggestions) {
+          const parsed = parseNaturalLanguageQuery(s, ctx);
+          expect(parsed.type, `${ctx.venue.id}: "${s}"`).not.toBe('unknown');
+          expect(parsed.type, `${ctx.venue.id}: "${s}"`).not.toBe('not-found');
+        }
+      }
+
+      // Venue-agnostic check: a synthetic venue declaring seatLookupAggregation works identically,
+      // honors targetTierId when sectionId is shared, and never mixes raw ID prefix matches into preview
+      const synthWithAgg: VenueDefinition = {
+        ...syntheticArena,
+        seatLookupAggregation: {
+          realWorldCapacity: 1600,
+          mappingLabel: 'Synthetic Arena Sections',
+          sampleQuery: 'Section 701 Row C Seat 5',
+          numberedSections: [
+            {
+              targetTierId: 'lower-bowl',
+              targetSectionId: 'LB-C',
+              sectionStart: 701,
+              sectionEnd: 705,
+              alongDirection: 1,
+              rowOrder: ['A', 'B', 'C', 'D', 'E', 'F'],
+              seatsPerSectionRow: 20,
+            },
+          ],
+          floorZones: [
+            {
+              aliases: ['LB'],
+              displayName: 'Floor Block LB',
+              targetTierId: 'lower-bowl',
+              xSpan: [0, 1],
+              zSpan: [0, 1],
+              rowOrder: ['A', 'B', 'C', 'D'],
+              seatsPerRow: 10,
+            },
+          ],
+        },
+      };
+      const synthAggRes = parseNaturalLanguageQuery(
+        'Section 703 Row E Seat 10',
+        {
+          ...syntheticCtx,
+          venue: synthWithAgg,
+        },
+      );
+      expect(synthAggRes.type).toBe('select-seat');
+      if (synthAggRes.type === 'select-seat') {
+        expect(synthAggRes.matchKind).toBe('aggregated');
+        expect(synthAggRes.seat.tierId).toBe('lower-bowl');
+        expect(synthAggRes.seat.sectionId).toBe('LB-C');
+        expect(synthAggRes.aggregatedMapping?.downscaleRatio).toBe(100);
+      }
+
+      // Hyphenated aggregated query sharing a prefix with modeled seat IDs ("LB-A-...")
+      // must NOT append unrelated raw ID prefix matches onto the aggregated preview
+      const synthPreview = findSeatMatchPreview('LB-C-5', synthWithAgg);
+      expect(synthPreview.aggregatedMapping).not.toBeNull();
+      expect(synthPreview.seats.length).toBe(1);
     });
   });
 });

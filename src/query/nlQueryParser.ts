@@ -1,3 +1,8 @@
+import {
+  formatAggregatedSeatSummary,
+  resolveAggregatedSeatExpression,
+  type AggregatedSeatMappingInfo,
+} from './aggregatedSeatLookup';
 import type { VenueAcousticHeatmap } from '../acoustics/types';
 import type { LiveEventSeatMap } from '../adapters/ticketing/types';
 import type {
@@ -58,8 +63,14 @@ export interface SelectSeatIntent {
   readonly rawQuery: string;
   readonly seat: Seat;
   readonly matchedSeats: readonly Seat[];
-  readonly matchKind: 'exact-id' | 'shorthand' | 'fuzzy';
+  readonly matchKind: 'exact-id' | 'shorthand' | 'fuzzy' | 'aggregated';
+  readonly aggregatedMapping?: AggregatedSeatMappingInfo;
   readonly summary: string;
+}
+
+export interface SeatMatchPreview {
+  readonly seats: readonly Seat[];
+  readonly aggregatedMapping: AggregatedSeatMappingInfo | null;
 }
 
 export interface CompareSeatsIntent {
@@ -187,7 +198,8 @@ type SeatResolutionOutcome =
       readonly status: 'found';
       readonly seat: Seat;
       readonly matchedSeats: readonly Seat[];
-      readonly matchKind: 'exact-id' | 'shorthand' | 'fuzzy';
+      readonly matchKind: 'exact-id' | 'shorthand' | 'fuzzy' | 'aggregated';
+      readonly aggregatedMapping?: AggregatedSeatMappingInfo;
     }
   | {
       readonly status: 'not-found';
@@ -935,6 +947,26 @@ function resolveSeatExpression(
     }
   }
 
+  // Step 1b: Venue-agnostic exact-to-aggregated seat lookup for downsampled venues
+  // (e.g. "Section 424 Row M Seat 15", "222 Row 15 Seat 12", "PB1 Row C Seat 5")
+  const aggregatedOutcome = resolveAggregatedSeatExpression(cleaned, venue);
+  if (aggregatedOutcome) {
+    if (aggregatedOutcome.status === 'found') {
+      return {
+        status: 'found',
+        seat: aggregatedOutcome.seat,
+        matchedSeats: [aggregatedOutcome.seat],
+        matchKind: 'aggregated',
+        aggregatedMapping: aggregatedOutcome.mapping,
+      };
+    }
+    return {
+      status: 'not-found',
+      reason: aggregatedOutcome.reason,
+      closestSeat: aggregatedOutcome.closestSeat,
+    };
+  }
+
   // Step 2: Structured shorthand/fuzzy resolution
   const parts = parseSeatParts(cleaned);
   if (!parts) {
@@ -1138,17 +1170,18 @@ function resolveSeatExpression(
 }
 
 /**
- * Pure live-search helper returning all matching seats for a seat query
- * (exact ID, bare row+seat shorthand across all tiers, or area + row + seat).
- * Safe to invoke on every keystroke in Ctrl+K without side effects.
+ * Pure live-search helper returning matching seats along with any exact-to-aggregated
+ * ticket mapping metadata for downsampled venues. Safe to invoke on every keystroke.
  */
-export function findSeatMatches(
+export function findSeatMatchPreview(
   rawQuery: string,
   venue: VenueDefinition,
   maxResults = 16,
-): readonly Seat[] {
+): SeatMatchPreview {
   const trimmed = normalizeWhitespace(rawQuery);
-  if (trimmed.length < 2) return [];
+  if (trimmed.length < 2) {
+    return { seats: [], aggregatedMapping: null };
+  }
 
   const results: Seat[] = [];
   const seen = new Set<string>();
@@ -1158,15 +1191,21 @@ export function findSeatMatches(
     results.push(seat);
   };
 
+  let aggregatedMapping: AggregatedSeatMappingInfo | null = null;
   const outcome = resolveSeatExpression(trimmed, venue, false);
   if (outcome.status === 'found') {
     for (const seat of outcome.matchedSeats) {
       push(seat);
     }
+    if (outcome.aggregatedMapping) {
+      aggregatedMapping = outcome.aggregatedMapping;
+    }
   }
 
   // Also include raw seat-ID prefix matches when typing a hyphenated ID (e.g. "ST-P-2" -> ST-P-02, ST-P-20..29)
+  // Skip when an aggregated stadium ticket already resolved so we never mix aggregated and raw-ID matches.
   if (
+    !aggregatedMapping &&
     results.length < maxResults &&
     trimmed.includes('-') &&
     /^[a-z0-9-]+$/i.test(trimmed)
@@ -1186,7 +1225,20 @@ export function findSeatMatches(
     }
   }
 
-  return results;
+  return { seats: results, aggregatedMapping };
+}
+
+/**
+ * Pure live-search helper returning all matching seats for a seat query
+ * (exact ID, aggregated stadium ticket, bare row+seat shorthand across all tiers, or area + row + seat).
+ * Safe to invoke on every keystroke in Ctrl+K without side effects.
+ */
+export function findSeatMatches(
+  rawQuery: string,
+  venue: VenueDefinition,
+  maxResults = 16,
+): readonly Seat[] {
+  return findSeatMatchPreview(rawQuery, venue, maxResults).seats;
 }
 
 function findPrimaryTierInVenue(venue: VenueDefinition): VenueTierMeta | null {
@@ -1223,8 +1275,10 @@ export function buildSuggestedQueries(ctx: QueryContext): readonly string[] {
     venue.seats[0] ??
     null;
 
-  // 1. Concrete seat shorthand from active venue
-  if (defaultSeat) {
+  // 1. Concrete seat shorthand from active venue (preferring real-world ticket example on downsampled stadiums)
+  if (venue.seatLookupAggregation?.sampleQuery) {
+    pushUnique(venue.seatLookupAggregation.sampleQuery);
+  } else if (defaultSeat) {
     pushUnique(formatSeatShorthand(defaultSeat, venue));
   }
 
@@ -1310,7 +1364,11 @@ export function buildSuggestedQueries(ctx: QueryContext): readonly string[] {
 
 function buildGuidanceText(ctx: QueryContext): string {
   const tier = findPrimaryTierInVenue(ctx.venue);
-  const tierHint = tier ? `e.g. "${tier.name}"` : 'any section';
+  const tierHint = ctx.venue.seatLookupAggregation?.sampleQuery
+    ? `e.g. "${ctx.venue.seatLookupAggregation.sampleQuery}"`
+    : tier
+      ? `e.g. "${tier.name}"`
+      : 'any section';
   const hasEventMap = getValidEventMap(ctx) !== null;
   const capabilities: string[] = [
     `jump to a seat (${tierHint})`,
@@ -2061,12 +2119,18 @@ function parseCompareSeats(
   const resB = resolveSeatExpression(rightExpr, ctx.venue, true);
 
   if (resA.status === 'found' && resB.status === 'found') {
+    const descA = resA.aggregatedMapping
+      ? `${resA.aggregatedMapping.queriedLabel} (→ ${resA.seat.id})`
+      : `${resA.seat.label} (${resA.seat.id})`;
+    const descB = resB.aggregatedMapping
+      ? `${resB.aggregatedMapping.queriedLabel} (→ ${resB.seat.id})`
+      : `${resB.seat.label} (${resB.seat.id})`;
     return {
       type: 'compare-seats',
       rawQuery,
       seatA: resA.seat,
       seatB: resB.seat,
-      summary: `Comparing ${resA.seat.label} (${resA.seat.id}) vs ${resB.seat.label} (${resB.seat.id}).`,
+      summary: `Comparing ${descA} vs ${descB}.`,
     };
   }
 
@@ -2964,12 +3028,13 @@ export function parseNaturalLanguageQuery(
     };
   }
 
-  // 9. Single seat lookup (exact ID, shorthand, or fuzzy tier/section + row + seat)
+  // 9. Single seat lookup (exact ID, aggregated stadium ticket, shorthand, or fuzzy tier/section + row + seat)
   const seatOutcome = resolveSeatExpression(rawQuery, ctx.venue, false);
   if (seatOutcome.status === 'found') {
     const count = seatOutcome.matchedSeats.length;
-    const summary =
-      count > 1
+    const summary = seatOutcome.aggregatedMapping
+      ? formatAggregatedSeatSummary(seatOutcome.seat, seatOutcome.aggregatedMapping)
+      : count > 1
         ? `Highlighted ${count} seats matching "${normalizeWhitespace(rawQuery)}" — showing ${seatOutcome.seat.label} (${seatOutcome.seat.id}).`
         : `Selected ${seatOutcome.seat.label} (${seatOutcome.seat.id}).`;
     return {
@@ -2978,6 +3043,7 @@ export function parseNaturalLanguageQuery(
       seat: seatOutcome.seat,
       matchedSeats: seatOutcome.matchedSeats,
       matchKind: seatOutcome.matchKind,
+      aggregatedMapping: seatOutcome.aggregatedMapping,
       summary,
     };
   }
