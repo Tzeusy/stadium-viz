@@ -71,6 +71,7 @@ export class CameraRig {
 
   // Seat POV orientation state
   private activeSeat: Seat | null = null;
+  private viewerEyeOffsetDeltaM = 0;
   private baseSeatYaw = Math.PI;
   private baseSeatPitch = 0;
   private headYawOffset = 0;
@@ -225,6 +226,47 @@ export class CameraRig {
     }
   }
 
+  /**
+   * Adjusts the vertical Seat POV eye offset (meters) relative to each seat's
+   * default 170 cm seated eye height. Applies live when in Seat POV mode.
+   */
+  setViewerEyeOffsetDeltaM(deltaM: number): void {
+    const safeDelta = Number.isFinite(deltaM) ? clamp(deltaM, -0.5, 0.5) : 0;
+    if (Math.abs(safeDelta - this.viewerEyeOffsetDeltaM) < 1e-6) return;
+    this.viewerEyeOffsetDeltaM = safeDelta;
+
+    if (!this.activeSeat) return;
+
+    const adjustedEye = this.computeAdjustedSeatEye(
+      this.activeSeat,
+      this.tmpVecA,
+    );
+    const { yaw, pitch } = this.computeBaseSeatAngles(
+      adjustedEye,
+      this.stageFocus,
+    );
+    this.baseSeatYaw = yaw;
+    this.baseSeatPitch = pitch;
+
+    if (this.mode === 'seat-pov') {
+      if (this.flight.active) {
+        this.flight.endPos.copy(adjustedEye);
+        this.composeSeatQuaternion(
+          this.baseSeatYaw,
+          this.baseSeatPitch,
+          this.flight.endQuat,
+        );
+      } else {
+        this.camera.position.copy(adjustedEye);
+        this.composeSeatQuaternion(
+          this.baseSeatYaw + this.headYawOffset,
+          clamp(this.baseSeatPitch + this.headPitchOffset, -1.25, 1.25),
+          this.camera.quaternion,
+        );
+      }
+    }
+  }
+
   setMode(mode: CameraMode, seat?: Seat | null): void {
     if (seat !== undefined) {
       this.activeSeat = seat;
@@ -269,16 +311,9 @@ export class CameraRig {
     this.mode = 'seat-pov';
     this.resetHeadLook(true);
 
-    const eye = new THREE.Vector3(
-      seat.eyePosition.x,
-      seat.eyePosition.y,
-      seat.eyePosition.z,
-    );
+    const eye = this.computeAdjustedSeatEye(seat, new THREE.Vector3());
 
-    const { yaw, pitch } = this.computeBaseSeatAngles(
-      seat.eyePosition,
-      this.stageFocus,
-    );
+    const { yaw, pitch } = this.computeBaseSeatAngles(eye, this.stageFocus);
     this.baseSeatYaw = yaw;
     this.baseSeatPitch = pitch;
 
@@ -367,11 +402,11 @@ export class CameraRig {
       this.headPitchOffset +=
         (this.targetHeadPitchOffset - this.headPitchOffset) * damp;
 
-      this.camera.position.set(
-        this.activeSeat.eyePosition.x,
-        this.activeSeat.eyePosition.y,
-        this.activeSeat.eyePosition.z,
+      const adjustedEye = this.computeAdjustedSeatEye(
+        this.activeSeat,
+        this.tmpVecA,
       );
+      this.camera.position.copy(adjustedEye);
       this.composeSeatQuaternion(
         this.baseSeatYaw + this.headYawOffset,
         clamp(this.baseSeatPitch + this.headPitchOffset, -1.25, 1.25),
@@ -405,6 +440,16 @@ export class CameraRig {
         this.motionIntensity01 = 0;
       }
     }
+  }
+
+  private computeAdjustedSeatEye(seat: Seat, out: THREE.Vector3): THREE.Vector3 {
+    const minSafeEyeY = seat.position.y + 0.65;
+    const adjustedY = clamp(
+      seat.eyePosition.y + this.viewerEyeOffsetDeltaM,
+      minSafeEyeY,
+      Math.max(minSafeEyeY, this.ceilingSafeY),
+    );
+    return out.set(seat.eyePosition.x, adjustedY, seat.eyePosition.z);
   }
 
   private startFlight(

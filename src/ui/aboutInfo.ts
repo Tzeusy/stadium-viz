@@ -23,8 +23,7 @@ export interface ResourceCreditItem {
 export const PROJECT_INFO = {
   name: 'Stadium Viz',
   repositoryUrl: 'https://github.com/Tzeusy/stadium-viz',
-  /** Replace with the published write-up URL once live. */
-  blogPostUrl: null as string | null,
+  blogPostUrl: 'https://tze.how/blog/stadium-visualization' as string | null,
 } as const;
 
 export const WHAT_THIS_IS_PARAGRAPHS: readonly string[] = [

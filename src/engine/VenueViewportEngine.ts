@@ -7,6 +7,12 @@ import { CameraRig } from './CameraRig';
 import { ProceduralMaterialLibrary } from './ProceduralMaterials';
 import { RendererPipeline } from './RendererPipeline';
 import {
+  DEFAULT_SIGHTLINE_HEIGHTS,
+  clampPersonHeightCm,
+  computeViewerEyeOffsetDeltaM,
+  type SightlineHeightSettings,
+} from './sightlineHeights';
+import {
   DEFAULT_GRAPHICS_SETTINGS,
   type AcousticHeatmapMetric,
   type AcousticVisualState,
@@ -38,6 +44,9 @@ export class VenueViewportEngine implements ViewportEngineContract {
   private readonly pipeline: RendererPipeline;
 
   private graphicsSettings: GraphicsSettings = { ...DEFAULT_GRAPHICS_SETTINGS };
+  private sightlineHeights: SightlineHeightSettings = {
+    ...DEFAULT_SIGHTLINE_HEIGHTS,
+  };
   private callbacks: ViewportCallbacks = {};
   private venue: VenueDefinition | null = null;
   private selectedSeatId: string | null = null;
@@ -238,6 +247,31 @@ export class VenueViewportEngine implements ViewportEngineContract {
   setCrowdMode(mode: CrowdMode): void {
     if (this.disposed) return;
     this.sceneBuilder.setCrowdMode(mode);
+  }
+
+  setSightlineHeights(partial: Partial<SightlineHeightSettings>): void {
+    if (this.disposed) return;
+    const next: SightlineHeightSettings = {
+      viewerHeightCm:
+        partial.viewerHeightCm !== undefined
+          ? clampPersonHeightCm(
+              partial.viewerHeightCm,
+              this.sightlineHeights.viewerHeightCm,
+            )
+          : this.sightlineHeights.viewerHeightCm,
+      crowdHeightCm:
+        partial.crowdHeightCm !== undefined
+          ? clampPersonHeightCm(
+              partial.crowdHeightCm,
+              this.sightlineHeights.crowdHeightCm,
+            )
+          : this.sightlineHeights.crowdHeightCm,
+    };
+    this.sightlineHeights = next;
+    this.cameraRig.setViewerEyeOffsetDeltaM(
+      computeViewerEyeOffsetDeltaM(next.viewerHeightCm),
+    );
+    this.sceneBuilder.setCrowdHeightCm(next.crowdHeightCm);
   }
 
   setTicketingMap(eventMap: LiveEventSeatMap | null): void {

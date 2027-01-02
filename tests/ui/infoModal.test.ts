@@ -42,18 +42,22 @@ describe('About / Info section data and modal', () => {
     );
   });
 
-  it('exposes repository link and TBD blog post link by default, and supports a configured blog URL', () => {
+  it('exposes repository and blog post links by default, and handles null/unsafe overrides', () => {
     const defaultLinks = buildProjectLinks();
     const blogDefault = defaultLinks.find((l) => l.id === 'blog-post');
     const repoDefault = defaultLinks.find((l) => l.id === 'repository');
 
     expect(blogDefault).toBeDefined();
-    expect(blogDefault?.url).toBeNull();
+    expect(blogDefault?.url).toBe(PROJECT_INFO.blogPostUrl);
+    expect(blogDefault?.url).toBe('https://tze.how/blog/stadium-visualization');
     expect(blogDefault?.pendingLabel).toBe('Link TBD');
 
     expect(repoDefault).toBeDefined();
     expect(repoDefault?.url).toBe(PROJECT_INFO.repositoryUrl);
     expect(repoDefault?.url).toBe('https://github.com/Tzeusy/stadium-viz');
+
+    const withPendingBlog = buildProjectLinks(null);
+    expect(withPendingBlog.find((l) => l.id === 'blog-post')?.url).toBeNull();
 
     const withBlog = buildProjectLinks('https://example.com/how-stadium-viz-was-built');
     expect(withBlog.find((l) => l.id === 'blog-post')?.url).toBe(
@@ -87,7 +91,7 @@ describe('About / Info section data and modal', () => {
     expect(markup).toBe('');
   });
 
-  it('renders accessible dialog with all four sections, registered venues, repository link, TBD blog entry, and credits', () => {
+  it('renders accessible dialog with all four sections, registered venues, blog & repository links, and credits', () => {
     const venues = listVenues();
     const activeVenue = venues[0]!;
     const markup = renderToStaticMarkup(
@@ -111,11 +115,14 @@ describe('About / Info section data and modal', () => {
     expect(markup).toContain('Venue details');
     expect(markup).toContain('Credits &amp; resources');
 
-    // Blog post pending state (no broken href="#" anchor)
-    expect(markup).toContain('Link TBD');
+    // Default blog post & repository links open safely in a new tab
+    expect(markup).toContain(
+      'href="https://tze.how/blog/stadium-visualization"',
+    );
+    expect(markup).toContain('tze.how');
+    expect(markup).not.toContain('Link TBD');
     expect(markup).not.toContain('href="#"');
 
-    // Repository link opens safely in a new tab
     expect(markup).toContain('href="https://github.com/Tzeusy/stadium-viz"');
     expect(markup).toContain('rel="noopener noreferrer"');
     expect(markup).toContain('target="_blank"');
@@ -178,5 +185,18 @@ describe('About / Info section data and modal', () => {
     expect(markup).toContain('Royal Albert Hall');
     expect(markup).toContain('href="https://www.royalalberthall.com/"');
     expect(markup).toContain('Community Recital Hall');
+
+    // Passing null explicitly still renders the pending fallback cleanly
+    const pendingMarkup = renderToStaticMarkup(
+      createElement(InfoModal, {
+        isOpen: true,
+        onClose: () => {},
+        venues: customVenues,
+        activeVenueId: 'royal-albert-hall',
+        blogPostUrl: null,
+      }),
+    );
+    expect(pendingMarkup).toContain('Link TBD');
+    expect(pendingMarkup).not.toContain('href="#"');
   });
 });

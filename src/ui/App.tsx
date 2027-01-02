@@ -8,6 +8,7 @@ import {
   Eye,
   Info,
   Link2,
+  Ruler,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -31,7 +32,11 @@ import {
 } from '../audio';
 import {
   buildSymphonicOrchestraBeacons,
+  DEFAULT_CROWD_HEIGHT_CM,
   DEFAULT_GRAPHICS_SETTINGS,
+  DEFAULT_SIGHTLINE_HEIGHTS,
+  DEFAULT_VIEWER_HEIGHT_CM,
+  parseHeightQueryParam,
   VenueViewportEngine,
   type AcousticHeatmapMetric,
   type CameraMode,
@@ -39,6 +44,7 @@ import {
   type GraphicsSettings,
   type RendererTelemetry,
   type SeatColorMode,
+  type SightlineHeightSettings,
   type StageSoundSourceBeacon,
 } from '../engine';
 import type { ParsedQueryIntent, QueryContext } from '../query';
@@ -55,6 +61,7 @@ import { GraphicsPopover } from './GraphicsPopover';
 import { InfoModal } from './InfoModal';
 import { QueryBar, type QueryOutcomeBanner } from './QueryBar';
 import { SeatMap2D } from './SeatMap2D';
+import { SightlineHeightsPopover } from './SightlineHeightsPopover';
 
 const FOV_OPTIONS = [35, 50, 70] as const;
 
@@ -115,6 +122,7 @@ function resolveInitialState(venues: readonly VenueSummary[]): {
   seatId: string;
   presetId: string | null;
   acousticConfig: AcousticRuntimeConfig;
+  sightlineHeights: SightlineHeightSettings;
 } {
   const params =
     typeof window !== 'undefined'
@@ -124,6 +132,14 @@ function resolveInitialState(venues: readonly VenueSummary[]): {
   const requestedVenueId = params.get('venue');
   const requestedSeatId = params.get('seat');
   const requestedPresetId = params.get('preset');
+  const viewerHeightCm = parseHeightQueryParam(
+    params.get('viewerCm'),
+    DEFAULT_VIEWER_HEIGHT_CM,
+  );
+  const crowdHeightCm = parseHeightQueryParam(
+    params.get('crowdCm'),
+    DEFAULT_CROWD_HEIGHT_CM,
+  );
 
   const fallbackId = venues[0]?.id ?? '';
   const venue =
@@ -150,6 +166,10 @@ function resolveInitialState(venues: readonly VenueSummary[]): {
     seatId,
     presetId: preset?.id ?? null,
     acousticConfig: buildConfigFromPreset(venue, preset),
+    sightlineHeights: {
+      viewerHeightCm,
+      crowdHeightCm,
+    },
   };
 }
 
@@ -259,6 +279,8 @@ export function App() {
   const [seatColorMode, setSeatColorMode] =
     useState<SeatColorMode>('architectural');
   const [crowdMode, setCrowdMode] = useState<CrowdMode>('full');
+  const [sightlineHeights, setSightlineHeights] =
+    useState<SightlineHeightSettings>(initial.sightlineHeights);
   const [heatmapMetric, setHeatmapMetric] =
     useState<AcousticHeatmapMetric>('overallScore');
   const [showRays, setShowRays] = useState<boolean>(false);
@@ -309,6 +331,7 @@ export function App() {
   const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false);
   const [rightCollapsed, setRightCollapsed] = useState<boolean>(false);
   const [queryOpen, setQueryOpen] = useState<boolean>(false);
+  const [heightsOpen, setHeightsOpen] = useState<boolean>(false);
   const [graphicsOpen, setGraphicsOpen] = useState<boolean>(false);
   const [infoOpen, setInfoOpen] = useState<boolean>(false);
   const [linkCopied, setLinkCopied] = useState<boolean>(false);
@@ -459,8 +482,25 @@ export function App() {
     } else {
       url.searchParams.delete('preset');
     }
+    if (sightlineHeights.viewerHeightCm !== DEFAULT_VIEWER_HEIGHT_CM) {
+      url.searchParams.set('viewerCm', String(sightlineHeights.viewerHeightCm));
+    } else {
+      url.searchParams.delete('viewerCm');
+    }
+    if (sightlineHeights.crowdHeightCm !== DEFAULT_CROWD_HEIGHT_CM) {
+      url.searchParams.set('crowdCm', String(sightlineHeights.crowdHeightCm));
+    } else {
+      url.searchParams.delete('crowdCm');
+    }
     window.history.replaceState(null, '', url.toString());
-  }, [venue.id, venue.name, selectedSeatId, activePresetId]);
+  }, [
+    venue.id,
+    venue.name,
+    selectedSeatId,
+    activePresetId,
+    sightlineHeights.viewerHeightCm,
+    sightlineHeights.crowdHeightCm,
+  ]);
 
   // Mount off-main-thread AcousticSimulationClient & SpatialAudioEngine
   useEffect(() => {
@@ -584,6 +624,10 @@ export function App() {
   useEffect(() => {
     engineRef.current?.setCrowdMode(crowdMode);
   }, [crowdMode, engineReadyTick]);
+
+  useEffect(() => {
+    engineRef.current?.setSightlineHeights(sightlineHeights);
+  }, [sightlineHeights, engineReadyTick]);
 
   useEffect(() => {
     engineRef.current?.setFov(fovDeg);
@@ -1281,6 +1325,7 @@ export function App() {
       // Ctrl+K / Cmd+K opens QueryBar from anywhere
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
         event.preventDefault();
+        setHeightsOpen(false);
         setGraphicsOpen(false);
         setInfoOpen(false);
         setQueryOpen((prev) => !prev);
@@ -1296,6 +1341,11 @@ export function App() {
         if (infoOpen) {
           event.preventDefault();
           setInfoOpen(false);
+          return;
+        }
+        if (heightsOpen) {
+          event.preventDefault();
+          setHeightsOpen(false);
           return;
         }
         if (graphicsOpen) {
@@ -1325,6 +1375,7 @@ export function App() {
         !infoOpen
       ) {
         event.preventDefault();
+        setHeightsOpen(false);
         setGraphicsOpen(false);
         setQueryOpen(true);
         return;
@@ -1336,6 +1387,7 @@ export function App() {
         !event.metaKey &&
         !event.altKey &&
         !queryOpen &&
+        !heightsOpen &&
         !graphicsOpen &&
         !infoOpen
       ) {
@@ -1351,6 +1403,7 @@ export function App() {
         !event.metaKey &&
         !event.altKey &&
         !queryOpen &&
+        !heightsOpen &&
         !graphicsOpen &&
         !infoOpen &&
         compareSeatAId &&
@@ -1365,6 +1418,7 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     queryOpen,
+    heightsOpen,
     graphicsOpen,
     infoOpen,
     cameraMode,
@@ -1703,6 +1757,7 @@ export function App() {
               type="button"
               className="query-trigger-btn"
               onClick={() => {
+                setHeightsOpen(false);
                 setGraphicsOpen(false);
                 setInfoOpen(false);
                 setQueryOpen(true);
@@ -1729,6 +1784,36 @@ export function App() {
               <Users size={13} strokeWidth={1.75} />
               <span className="btn-label-hide-md">
                 {crowdMode === 'full' ? 'Crowd' : 'Empty'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              data-heights-trigger="true"
+              className={`hud-btn ${
+                heightsOpen ||
+                sightlineHeights.viewerHeightCm !== DEFAULT_VIEWER_HEIGHT_CM ||
+                sightlineHeights.crowdHeightCm !== DEFAULT_CROWD_HEIGHT_CM
+                  ? 'is-active'
+                  : ''
+              }`}
+              onClick={() => {
+                setQueryOpen(false);
+                setGraphicsOpen(false);
+                setInfoOpen(false);
+                setHeightsOpen((prev) => !prev);
+              }}
+              aria-haspopup="dialog"
+              aria-expanded={heightsOpen}
+              aria-label={`Viewer and crowd heights (${sightlineHeights.viewerHeightCm} cm / ${sightlineHeights.crowdHeightCm} cm)`}
+              title={`Your height: ${sightlineHeights.viewerHeightCm} cm · Dummy avg: ${sightlineHeights.crowdHeightCm} cm`}
+            >
+              <Ruler size={13} strokeWidth={1.75} />
+              <span className="btn-label-hide-md mono">
+                {sightlineHeights.viewerHeightCm ===
+                sightlineHeights.crowdHeightCm
+                  ? `${sightlineHeights.viewerHeightCm} cm`
+                  : `${sightlineHeights.viewerHeightCm}/${sightlineHeights.crowdHeightCm}`}
               </span>
             </button>
 
@@ -1766,6 +1851,7 @@ export function App() {
               className={`hud-btn ${graphicsOpen ? 'is-active' : ''}`}
               onClick={() => {
                 setQueryOpen(false);
+                setHeightsOpen(false);
                 setInfoOpen(false);
                 setGraphicsOpen((prev) => !prev);
               }}
@@ -1781,6 +1867,7 @@ export function App() {
               className={`hud-btn hud-btn--info ${infoOpen ? 'is-active' : ''}`}
               onClick={() => {
                 setQueryOpen(false);
+                setHeightsOpen(false);
                 setGraphicsOpen(false);
                 setInfoOpen((prev) => !prev);
               }}
@@ -1791,6 +1878,25 @@ export function App() {
             >
               <Info size={14} strokeWidth={1.75} aria-hidden="true" />
             </button>
+
+            <SightlineHeightsPopover
+              isOpen={heightsOpen}
+              onClose={() => setHeightsOpen(false)}
+              heights={sightlineHeights}
+              cameraMode={cameraMode}
+              crowdMode={crowdMode}
+              onChangeHeights={(patch) =>
+                setSightlineHeights((prev) => ({ ...prev, ...patch }))
+              }
+              onResetHeights={() =>
+                setSightlineHeights({ ...DEFAULT_SIGHTLINE_HEIGHTS })
+              }
+              onShowCrowd={() => setCrowdMode('full')}
+              onEnterSeatPov={() => {
+                handleCameraModeChange('seat-pov');
+                setHeightsOpen(false);
+              }}
+            />
 
             <GraphicsPopover
               isOpen={graphicsOpen}

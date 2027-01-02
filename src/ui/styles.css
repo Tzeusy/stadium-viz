@@ -2092,8 +2092,164 @@ button:disabled {
 }
 
 /* ============================================================================
-   Graphics Popover
+   Sightline Heights Popover & Graphics Popover
    ============================================================================ */
+
+.heights-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 292px;
+  z-index: 45;
+  border-radius: var(--radius-lg);
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  background: var(--surface-panel-strong);
+}
+
+.heights-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.heights-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-hairline);
+  background: var(--surface-control);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  transition: background var(--transition-fast), color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.heights-reset-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-brass);
+  color: var(--accent-brass-bright);
+}
+
+.heights-reset-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.height-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.height-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.height-field-labels {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.height-field-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.height-field-sub {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.cm-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 7px 0 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: rgba(8, 9, 13, 0.72);
+  gap: 4px;
+  transition: border-color var(--transition-fast);
+}
+
+.cm-input-wrap:focus-within {
+  border-color: var(--border-brass);
+}
+
+.cm-input {
+  width: 44px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: right;
+  outline: none;
+  -moz-appearance: textfield;
+}
+
+.cm-input::-webkit-inner-spin-button,
+.cm-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.cm-unit {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.height-scale-ticks {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 9.5px;
+  color: var(--text-muted);
+}
+
+.heights-footer {
+  padding-top: 9px;
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.heights-delta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.heights-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.heights-quick-actions .hud-btn {
+  flex: 1;
+  justify-content: center;
+  height: 27px;
+  font-size: 11.5px;
+}
 
 .graphics-popover {
   position: absolute;

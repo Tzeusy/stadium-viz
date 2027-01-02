@@ -22,6 +22,11 @@ import type {
   ProceduralMaterialLibrary,
   VenueMaterialSet,
 } from './ProceduralMaterials';
+import {
+  DEFAULT_CROWD_HEIGHT_CM,
+  clampPersonHeightCm,
+  computeAudienceMemberDimensions,
+} from './sightlineHeights';
 import type {
   AcousticHeatmapMetric,
   CrowdMode,
@@ -665,8 +670,6 @@ const AUDIENCE_HAIR_PALETTE = [
   '#171516',
 ] as const;
 
-const BASE_CROWN_HEIGHT_M = 1.264;
-
 function hashSeatSeed(index: number, salt: number): number {
   let h = (Math.imul(index + 1, 2654435761) ^ Math.imul(salt + 17, 2246822519)) >>> 0;
   h = Math.imul(h ^ (h >>> 13), 3266489917) >>> 0;
@@ -675,15 +678,17 @@ function hashSeatSeed(index: number, salt: number): number {
 
 /**
  * Pure deterministic seated-audience layout generator for sightline obstruction
- * inspection. Populates realistic human seated heights (1.21 m – 1.37 m crown
- * vs 1.18 m eye level) with natural posture jitter, always excluding the active
- * Seat POV seat so the camera never clips inside its own occupant.
+ * inspection. Populates realistic human seated heights centered on crowdHeightCm
+ * (default 170 cm → ~1.21 m – 1.37 m crown vs 1.18 m eye level) with natural
+ * posture jitter, always excluding the active Seat POV seat so the camera never
+ * clips inside its own occupant.
  */
 export function computeAudienceLayout(
   venue: VenueDefinition,
   crowdMode: CrowdMode,
   ticketingMap: LiveEventSeatMap | null,
   povHiddenSeatId: string | null,
+  crowdHeightCm: number = DEFAULT_CROWD_HEIGHT_CM,
 ): readonly AudienceMemberPlacement[] {
   if (crowdMode === 'empty') {
     return [];
@@ -719,9 +724,7 @@ export function computeAudienceLayout(
     const hAttire = hashSeatSeed(seat.instanceIndex, 6) % AUDIENCE_ATTIRE_PALETTE.length;
     const hHair = hashSeatSeed(seat.instanceIndex, 7) % AUDIENCE_HAIR_PALETTE.length;
 
-    // Realistic adult seated height variation: 1.21 m .. 1.37 m crown height
-    const heightScale = 0.955 + hHeight * 0.13;
-    const widthScale = 0.92 + hWidth * 0.16;
+    const dims = computeAudienceMemberDimensions(crowdHeightCm, hHeight, hWidth);
     const yawJitter = (hYaw - 0.5) * 0.22; // ±6.3 deg natural head/torso angle
     const lateralJitter = (hShift - 0.5) * 0.036; // ±1.8 cm lateral seating offset
 
@@ -732,12 +735,12 @@ export function computeAudienceLayout(
       seatId: seat.id,
       seatIndex: i,
       x: seat.position.x + rightX * lateralJitter,
-      y: seat.position.y,
+      y: seat.position.y + dims.seatPanOffsetY,
       z: seat.position.z + rightZ * lateralJitter,
       yawRad: seat.facingYawRad + yawJitter,
-      heightScale,
-      widthScale,
-      crownHeightM: BASE_CROWN_HEIGHT_M * heightScale,
+      heightScale: dims.heightScale,
+      widthScale: dims.widthScale,
+      crownHeightM: dims.crownHeightM,
       attireHex: AUDIENCE_ATTIRE_PALETTE[hAttire]!,
       hairHex: AUDIENCE_HAIR_PALETTE[hHair]!,
     });
@@ -1334,6 +1337,7 @@ export class VenueSceneBuilder {
   private audienceHeadMat: THREE.MeshStandardMaterial | null = null;
   private audienceInstanceToSeatIndex: number[] = [];
   private crowdMode: CrowdMode = 'full';
+  private crowdHeightCm: number = DEFAULT_CROWD_HEIGHT_CM;
 
   private seatIndexById = new Map<string, number>();
   private selectedHalo: THREE.Mesh | null = null;
@@ -3799,6 +3803,7 @@ export class VenueSceneBuilder {
       this.crowdMode,
       this.ticketingMap,
       this.povHiddenSeatId,
+      this.crowdHeightCm,
     );
 
     const dummy = new THREE.Object3D();
@@ -3955,6 +3960,13 @@ export class VenueSceneBuilder {
   setCrowdMode(mode: CrowdMode): void {
     if (this.crowdMode === mode) return;
     this.crowdMode = mode;
+    this.refreshAudienceInstances();
+  }
+
+  setCrowdHeightCm(heightCm: number): void {
+    const clamped = clampPersonHeightCm(heightCm, DEFAULT_CROWD_HEIGHT_CM);
+    if (this.crowdHeightCm === clamped) return;
+    this.crowdHeightCm = clamped;
     this.refreshAudienceInstances();
   }
 

@@ -159,7 +159,7 @@ export function InfoModal({
             </div>
           </section>
 
-          {/* 2. How it was built + Blog post (TBD) & Repository links */}
+          {/* 2. How it was built + Blog post & Repository links */}
           <section className="info-section" aria-labelledby="info-sec-built">
             <h3
               id="info-sec-built"

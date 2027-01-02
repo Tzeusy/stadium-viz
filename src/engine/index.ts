@@ -14,6 +14,28 @@ export type {
 } from './ProceduralMaterials';
 export { RendererPipeline } from './RendererPipeline';
 export {
+  AUDIENCE_BASE_CROWN_HEIGHT_M,
+  AUDITORIUM_SEAT_PAN_HEIGHT_M,
+  CROWD_CROWN_JITTER_HALF_SPAN_M,
+  DEFAULT_CROWD_HEIGHT_CM,
+  DEFAULT_SEATED_CROWN_HEIGHT_M,
+  DEFAULT_SEATED_EYE_HEIGHT_M,
+  DEFAULT_SIGHTLINE_HEIGHTS,
+  DEFAULT_VIEWER_HEIGHT_CM,
+  MAX_PERSON_HEIGHT_CM,
+  MIN_PERSON_HEIGHT_CM,
+  SEATED_CROWN_STATURE_RATIO,
+  SEATED_EYE_STATURE_RATIO,
+  clampPersonHeightCm,
+  computeAudienceMemberDimensions,
+  computeSeatedCrownHeightM,
+  computeSeatedEyeHeightM,
+  computeViewerEyeOffsetDeltaM,
+  parseHeightQueryParam,
+  type AudienceMemberDimensions,
+  type SightlineHeightSettings,
+} from './sightlineHeights';
+export {
   computeAudienceLayout,
   computeFloorRiserLayout,
   VenueSceneBuilder,

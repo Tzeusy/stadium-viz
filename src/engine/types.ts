@@ -9,6 +9,7 @@ import type {
   Vec3,
   VenueDefinition,
 } from '../venues/types';
+import type { SightlineHeightSettings } from './sightlineHeights';
 
 export type GraphicsQuality = 'low' | 'medium' | 'high' | 'ultra';
 
@@ -109,6 +110,7 @@ export interface ViewportEngineContract {
   setFov(fovDeg: number): void;
   setSeatColorMode(mode: SeatColorMode): void;
   setCrowdMode(mode: CrowdMode): void;
+  setSightlineHeights(settings: Partial<SightlineHeightSettings>): void;
   setTicketingMap(eventMap: LiveEventSeatMap | null): void;
   setAcousticHeatmap(
     heatmap: VenueAcousticHeatmap | null,

@@ -1,11 +1,20 @@
 import * as THREE from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
 import {
+  AUDIENCE_BASE_CROWN_HEIGHT_M,
+  AUDITORIUM_SEAT_PAN_HEIGHT_M,
   buildSymphonicOrchestraBeacons,
   CameraRig,
+  clampPersonHeightCm,
   colorWithAlpha,
   computeAudienceLayout,
   computeFloorRiserLayout,
+  computeSeatedCrownHeightM,
+  computeSeatedEyeHeightM,
+  computeViewerEyeOffsetDeltaM,
+  DEFAULT_CROWD_HEIGHT_CM,
+  DEFAULT_VIEWER_HEIGHT_CM,
+  parseHeightQueryParam,
   ProceduralMaterialLibrary,
   VenueSceneBuilder,
 } from '../../src/engine';
@@ -524,5 +533,101 @@ describe('3D Engine CameraRig & Venue Riser Invariants', () => {
     materialLib.dispose();
     firstSpriteGeo!.removeEventListener('dispose', onSpriteGeoDispose);
     expect(spriteGeoDisposeEvents).toBe(0);
+  });
+
+  it('adjusts Seat POV eye height and seated crowd dummy heights accurately around 170 cm default while keeping silhouettes planted on seat pans', () => {
+    // 1. Pure anthropometric helpers & clamping
+    expect(DEFAULT_VIEWER_HEIGHT_CM).toBe(170);
+    expect(DEFAULT_CROWD_HEIGHT_CM).toBe(170);
+    expect(computeViewerEyeOffsetDeltaM(170)).toBe(0);
+    expect(computeSeatedEyeHeightM(170)).toBeCloseTo(1.18, 4);
+    expect(computeSeatedEyeHeightM(190)).toBeCloseTo(1.18 + 0.09, 4);
+    expect(computeSeatedEyeHeightM(150)).toBeCloseTo(1.18 - 0.09, 4);
+    expect(computeSeatedCrownHeightM(190) - computeSeatedCrownHeightM(170)).toBeCloseTo(
+      0.104,
+      4,
+    );
+    expect(clampPersonHeightCm(50)).toBe(100);
+    expect(clampPersonHeightCm(280)).toBe(220);
+    expect(clampPersonHeightCm(Number.NaN)).toBe(170);
+    expect(parseHeightQueryParam('162')).toBe(162);
+    expect(parseHeightQueryParam('bad')).toBe(170);
+    expect(parseHeightQueryParam(null)).toBe(170);
+
+    // 2. CameraRig adjusts Seat POV eye height live and recomputes pitch
+    const venue = getVenueById('esplanade-concert-hall')!;
+    const seat = venue.seats.find((s) => s.id === venue.defaultSeatId)!;
+    const rig = new CameraRig(16 / 9);
+    rig.setReducedMotion(true);
+    rig.configureForVenue(venue);
+    rig.flyToSeat(seat, true);
+    rig.update(0.016);
+    expect(rig.camera.position.y).toBeCloseTo(seat.eyePosition.y, 4);
+
+    // Taller viewer (195 cm): eye rises by +0.1125 m
+    const tallDelta = computeViewerEyeOffsetDeltaM(195);
+    rig.setViewerEyeOffsetDeltaM(tallDelta);
+    rig.update(0.016);
+    expect(rig.camera.position.y).toBeCloseTo(seat.eyePosition.y + tallDelta, 4);
+
+    // Shorter viewer (145 cm): eye lowers by -0.1125 m
+    const shortDelta = computeViewerEyeOffsetDeltaM(145);
+    rig.setViewerEyeOffsetDeltaM(shortDelta);
+    rig.update(0.016);
+    expect(rig.camera.position.y).toBeCloseTo(seat.eyePosition.y + shortDelta, 4);
+
+    // 3. Seated crowd dummy height scales mean crown height by 0.52 * deltaH and pivots strictly at seat pan (0.45 m)
+    const meanCrown = (crowdHeightCm: number) => {
+      const members = computeAudienceLayout(
+        venue,
+        'full',
+        null,
+        seat.id,
+        crowdHeightCm,
+      );
+      expect(members.length).toBeGreaterThan(1000);
+      let sum = 0;
+      for (const m of members) {
+        const s = venue.seats[m.seatIndex]!;
+        // Seat pan world Y must stay planted at seat.position.y + 0.45 m regardless of crowd height
+        const worldPanY = m.y + AUDITORIUM_SEAT_PAN_HEIGHT_M * m.heightScale;
+        expect(worldPanY).toBeCloseTo(
+          s.position.y + AUDITORIUM_SEAT_PAN_HEIGHT_M,
+          4,
+        );
+        // Crown world Y must equal seat.position.y + m.crownHeightM
+        const worldCrownY = m.y + AUDIENCE_BASE_CROWN_HEIGHT_M * m.heightScale;
+        expect(worldCrownY).toBeCloseTo(s.position.y + m.crownHeightM, 4);
+        sum += m.crownHeightM;
+      }
+      return sum / members.length;
+    };
+
+    const avg150 = meanCrown(150);
+    const avg170 = meanCrown(170);
+    const avg195 = meanCrown(195);
+    const avg105 = meanCrown(105);
+
+    expect(avg105).toBeLessThan(avg150);
+    expect(avg150).toBeLessThan(avg170);
+    expect(avg170).toBeLessThan(avg195);
+    expect(avg195 - avg170).toBeCloseTo(0.25 * 0.52, 2);
+    expect(avg170 - avg150).toBeCloseTo(0.2 * 0.52, 2);
+
+    // 4. VenueSceneBuilder updates instanced audience cleanly on setCrowdHeightCm
+    const materialLib = new ProceduralMaterialLibrary(2);
+    const builder = new VenueSceneBuilder(materialLib);
+    const scene = new THREE.Scene();
+    builder.buildVenue(venue, scene);
+    builder.setCrowdHeightCm(190);
+    const headsMesh = builder.root.getObjectByName(
+      'SeatedAudienceHeads',
+    ) as THREE.InstancedMesh | undefined;
+    expect(headsMesh).toBeDefined();
+    expect(headsMesh!.count).toBeGreaterThan(1000);
+
+    builder.dispose();
+    materialLib.dispose();
+    rig.dispose();
   });
 });
