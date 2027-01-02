@@ -13,11 +13,18 @@ import {
   computeSeatedEyeHeightM,
   computeViewerEyeOffsetDeltaM,
   DEFAULT_CROWD_HEIGHT_CM,
+  DEFAULT_SEAT_COLOR_MODE,
   DEFAULT_VIEWER_HEIGHT_CM,
+  HEATMAP_COLOR_STOPS,
+  HEATMAP_CSS_GRADIENT,
+  normalizeHeatmapMetric,
   parseHeightQueryParam,
   ProceduralMaterialLibrary,
+  sampleHeatmapCss,
+  sampleHeatmapRgb,
   VenueSceneBuilder,
 } from '../../src/engine';
+import type { VenueAcousticHeatmap } from '../../src/acoustics';
 import { MockLiveSeatMapAdapter } from '../../src/adapters/ticketing';
 import { getVenueById, listVenues } from '../../src/venues/registry';
 
@@ -629,5 +636,148 @@ describe('3D Engine CameraRig & Venue Riser Invariants', () => {
     builder.dispose();
     materialLib.dispose();
     rig.dispose();
+  });
+
+  it('defaults 3D seating to acoustic heatmap mode with a Red -> Blue -> Green (worst -> average -> best) color ramp', () => {
+    // 1. Default mode & shared Red -> Blue -> Green ramp invariants
+    expect(DEFAULT_SEAT_COLOR_MODE).toBe('acoustic-heatmap');
+    expect(HEATMAP_COLOR_STOPS.length).toBeGreaterThanOrEqual(3);
+
+    const worstRgb = sampleHeatmapRgb(0);
+    const avgRgb = sampleHeatmapRgb(0.5);
+    const bestRgb = sampleHeatmapRgb(1);
+
+    // Worst = Red, Average = Blue, Best = Green
+    expect(worstRgb).toEqual([239, 68, 68]);
+    expect(avgRgb).toEqual([59, 130, 246]);
+    expect(bestRgb).toEqual([34, 197, 94]);
+    expect(worstRgb[0]).toBeGreaterThan(worstRgb[1]);
+    expect(worstRgb[0]).toBeGreaterThan(worstRgb[2]);
+    expect(avgRgb[2]).toBeGreaterThan(avgRgb[0]);
+    expect(avgRgb[2]).toBeGreaterThan(avgRgb[1]);
+    expect(bestRgb[1]).toBeGreaterThan(bestRgb[0]);
+    expect(bestRgb[1]).toBeGreaterThan(bestRgb[2]);
+
+    // Clamping & non-finite safety
+    expect(sampleHeatmapRgb(-1)).toEqual(worstRgb);
+    expect(sampleHeatmapRgb(2)).toEqual(bestRgb);
+    expect(sampleHeatmapRgb(Number.NaN)).toEqual(avgRgb);
+    expect(sampleHeatmapRgb(Number.POSITIVE_INFINITY)).toEqual(avgRgb);
+    expect(sampleHeatmapCss(0)).toBe('rgb(239, 68, 68)');
+    expect(sampleHeatmapCss(0.5)).toBe('rgb(59, 130, 246)');
+    expect(sampleHeatmapCss(1)).toBe('rgb(34, 197, 94)');
+    expect(HEATMAP_CSS_GRADIENT).toContain('#ef4444 0%');
+    expect(HEATMAP_CSS_GRADIENT).toContain('#3b82f6 50%');
+    expect(HEATMAP_CSS_GRADIENT).toContain('#22c55e 100%');
+
+    // Normalization boundary checks including zero-span (all-equal) degeneracy
+    const venue = getVenueById('esplanade-concert-hall')!;
+    const pickableSeats = venue.seats.filter(
+      (s) => s.id !== venue.defaultSeatId,
+    );
+    const worstSeat = pickableSeats[0]!;
+    const avgSeat = pickableSeats[1]!;
+    const bestSeat = pickableSeats[2]!;
+
+    const heatmap: VenueAcousticHeatmap = {
+      venueId: venue.id,
+      minScore: 40,
+      maxScore: 100,
+      seats: Object.fromEntries(
+        venue.seats.map((s) => {
+          const overallScore =
+            s.id === worstSeat.id
+              ? 40
+              : s.id === avgSeat.id
+                ? 70
+                : s.id === bestSeat.id
+                  ? 100
+                  : 70;
+          return [
+            s.id,
+            {
+              seatId: s.id,
+              c80Db: 1,
+              drrDb: 0,
+              rt60MidSec: 1.8,
+              warmth: 1.05,
+              overallScore,
+            },
+          ];
+        }),
+      ),
+    };
+
+    expect(
+      normalizeHeatmapMetric(
+        heatmap.seats[worstSeat.id]!,
+        heatmap,
+        'overallScore',
+      ),
+    ).toBe(0);
+    expect(
+      normalizeHeatmapMetric(
+        heatmap.seats[avgSeat.id]!,
+        heatmap,
+        'overallScore',
+      ),
+    ).toBeCloseTo(0.5, 6);
+    expect(
+      normalizeHeatmapMetric(
+        heatmap.seats[bestSeat.id]!,
+        heatmap,
+        'overallScore',
+      ),
+    ).toBe(1);
+    expect(
+      normalizeHeatmapMetric(
+        heatmap.seats[avgSeat.id]!,
+        { ...heatmap, minScore: 80, maxScore: 80 },
+        'overallScore',
+      ),
+    ).toBe(0.5);
+
+    // 2. Fresh VenueSceneBuilder paints 3D seats with heatmap automatically (no setSeatColorMode needed)
+    const materialLib = new ProceduralMaterialLibrary(2);
+    const builder = new VenueSceneBuilder(materialLib);
+    const scene = new THREE.Scene();
+    builder.buildVenue(venue, scene);
+    builder.setAcousticHeatmap(heatmap, 'overallScore');
+
+    const upholsteryMesh = builder.root.getObjectByName(
+      'SeatsUpholstery',
+    ) as THREE.InstancedMesh | undefined;
+    expect(upholsteryMesh).toBeDefined();
+
+    const readSrgb = (seatIdx: number): [number, number, number] => {
+      const col = new THREE.Color();
+      upholsteryMesh!.getColorAt(seatIdx, col);
+      const out = { r: 0, g: 0, b: 0 };
+      col.getRGB(out, THREE.SRGBColorSpace);
+      return [
+        Math.round(out.r * 255),
+        Math.round(out.g * 255),
+        Math.round(out.b * 255),
+      ];
+    };
+
+    expect(readSrgb(worstSeat.instanceIndex)).toEqual([239, 68, 68]);
+    expect(readSrgb(avgSeat.instanceIndex)).toEqual([59, 130, 246]);
+    expect(readSrgb(bestSeat.instanceIndex)).toEqual([34, 197, 94]);
+
+    // 3. Stale-venue heatmap falls back cleanly to architectural fabric colors
+    builder.setAcousticHeatmap({ ...heatmap, venueId: 'other-venue' }, 'overallScore');
+    expect(readSrgb(bestSeat.instanceIndex)).not.toEqual([34, 197, 94]);
+
+    // 4. Switching to architectural mode clears heatmap tint; switching back restores it
+    builder.setAcousticHeatmap(heatmap, 'overallScore');
+    expect(readSrgb(bestSeat.instanceIndex)).toEqual([34, 197, 94]);
+    builder.setSeatColorMode('architectural');
+    expect(readSrgb(bestSeat.instanceIndex)).not.toEqual([34, 197, 94]);
+    builder.setSeatColorMode('acoustic-heatmap');
+    expect(readSrgb(bestSeat.instanceIndex)).toEqual([34, 197, 94]);
+
+    builder.dispose();
+    materialLib.dispose();
   });
 });

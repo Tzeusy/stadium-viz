@@ -18,8 +18,14 @@ import {
   Minus,
   Plus,
 } from 'lucide-react';
-import type { SeatHeatmapScore, VenueAcousticHeatmap } from '../acoustics';
-import type { AcousticHeatmapMetric, SeatColorMode } from '../engine';
+import type { VenueAcousticHeatmap } from '../acoustics';
+import {
+  HEATMAP_CSS_GRADIENT,
+  normalizeHeatmapMetric,
+  sampleHeatmapCss,
+  type AcousticHeatmapMetric,
+  type SeatColorMode,
+} from '../engine';
 import type { Seat, SightlineQuality, VenueDefinition } from '../venues/types';
 import {
   buildVenueElevationLevels,
@@ -75,54 +81,6 @@ interface SvgProjection {
     readonly height: number;
   };
   readonly stageRx: number;
-}
-
-const HEATMAP_STOPS: ReadonlyArray<readonly [number, number, number]> = [
-  [30, 27, 75], // #1e1b4b
-  [15, 118, 110], // #0f766e
-  [16, 185, 129], // #10b981
-  [234, 179, 8], // #eab308
-  [254, 240, 138], // #fef08a
-];
-
-function clamp01(value: number): number {
-  return Math.max(0, Math.min(1, value));
-}
-
-function sampleHeatmapHex(t01: number): string {
-  const t = clamp01(t01);
-  const segCount = HEATMAP_STOPS.length - 1;
-  const scaled = t * segCount;
-  const idx = Math.min(segCount - 1, Math.floor(scaled));
-  const localT = scaled - idx;
-  const c0 = HEATMAP_STOPS[idx]!;
-  const c1 = HEATMAP_STOPS[idx + 1]!;
-  const r = Math.round(c0[0] + (c1[0] - c0[0]) * localT);
-  const g = Math.round(c0[1] + (c1[1] - c0[1]) * localT);
-  const b = Math.round(c0[2] + (c1[2] - c0[2]) * localT);
-  return `rgb(${r}, ${g}, ${b})`;
-}
-
-function normalizeHeatmapMetric(
-  score: SeatHeatmapScore,
-  heatmap: VenueAcousticHeatmap,
-  metric: AcousticHeatmapMetric,
-): number {
-  switch (metric) {
-    case 'overallScore':
-      return clamp01(
-        (score.overallScore - heatmap.minScore) /
-          Math.max(1, heatmap.maxScore - heatmap.minScore),
-      );
-    case 'c80Db':
-      return clamp01((score.c80Db + 4) / 12);
-    case 'drrDb':
-      return clamp01((score.drrDb + 10) / 16);
-    case 'rt60MidSec':
-      return clamp01((score.rt60MidSec - 0.8) / 1.7);
-    case 'warmth':
-      return clamp01((score.warmth - 0.7) / 0.7);
-  }
 }
 
 function brightenHex(hex: string, factor = 1.45): string {
@@ -314,7 +272,7 @@ const SeatDotsLayer = memo(function SeatDotsLayer({
         if (seatColorMode === 'acoustic-heatmap' && heatmap) {
           const score = heatmap.seats[seat.id];
           fill = score
-            ? sampleHeatmapHex(
+            ? sampleHeatmapCss(
                 normalizeHeatmapMetric(score, heatmap, heatmapMetric),
               )
             : '#334155';
@@ -1207,9 +1165,12 @@ export const SeatMap2D = memo(function SeatMap2D({
   const compareALevelIndex = resolveLevelForSeat(levels, compareAObj)?.levelIndex ?? null;
   const compareBLevelIndex = resolveLevelForSeat(levels, compareBObj)?.levelIndex ?? null;
 
+  const validHeatmap =
+    heatmap && heatmap.venueId === venue.id ? heatmap : null;
+
   const inspectSeat = hoveredSeatObj ?? selectedSeatObj;
   const inspectHeat = inspectSeat
-    ? heatmap?.seats[inspectSeat.id] ?? null
+    ? validHeatmap?.seats[inspectSeat.id] ?? null
     : null;
   const inspectLevel = resolveLevelForSeat(levels, inspectSeat);
 
@@ -1489,7 +1450,7 @@ export const SeatMap2D = memo(function SeatMap2D({
                   level={lvl}
                   projection={miniProjection}
                   seatColorMode={seatColorMode}
-                  heatmap={heatmap}
+                  heatmap={validHeatmap}
                   heatmapMetric={heatmapMetric}
                   fabricFill={fabricFill}
                   highlightedSeats={highlightedSeats}
@@ -1580,7 +1541,7 @@ export const SeatMap2D = memo(function SeatMap2D({
                     projection={singleProjection}
                     dotRadius={singleDotRadius}
                     seatColorMode={seatColorMode}
-                    heatmap={heatmap}
+                    heatmap={validHeatmap}
                     heatmapMetric={heatmapMetric}
                     fabricFill={fabricFill}
                     highlightedSeatSet={highlightedSeatSet}
@@ -1716,10 +1677,25 @@ export const SeatMap2D = memo(function SeatMap2D({
         {/* Mode-Specific Legend */}
         <div className="seatmap-legend">
           {seatColorMode === 'acoustic-heatmap' ? (
-            <div className="heatmap-bar-wrap">
-              <span>Low</span>
-              <div className="heatmap-bar" aria-hidden="true" />
-              <span>{formatMetricLabel(heatmapMetric)}</span>
+            <div
+              className="heatmap-bar-wrap"
+              aria-label={`${formatMetricLabel(heatmapMetric)} acoustic heatmap scale: red worst, blue average, green best`}
+            >
+              <span className="heatmap-metric-tag">
+                {formatMetricLabel(heatmapMetric)}
+              </span>
+              <div className="heatmap-bar-column">
+                <div
+                  className="heatmap-bar"
+                  style={{ background: HEATMAP_CSS_GRADIENT }}
+                  aria-hidden="true"
+                />
+                <div className="heatmap-bar-labels">
+                  <span>Worst</span>
+                  <span>Average</span>
+                  <span>Best</span>
+                </div>
+              </div>
             </div>
           ) : (
             <div className="legend-row">

@@ -27,11 +27,16 @@ import {
   clampPersonHeightCm,
   computeAudienceMemberDimensions,
 } from './sightlineHeights';
-import type {
-  AcousticHeatmapMetric,
-  CrowdMode,
-  SeatColorMode,
-  StageSoundSourceBeacon,
+import {
+  normalizeHeatmapMetric,
+  sampleHeatmapRgb,
+} from './heatmapColors';
+import {
+  DEFAULT_SEAT_COLOR_MODE,
+  type AcousticHeatmapMetric,
+  type CrowdMode,
+  type SeatColorMode,
+  type StageSoundSourceBeacon,
 } from './types';
 
 const MODEL_URLS = {
@@ -53,13 +58,6 @@ const COLOR_COMPARE_A = new THREE.Color('#38bdf8');
 const COLOR_COMPARE_B = new THREE.Color('#f472b6');
 const COLOR_SEARCH_MATCH = new THREE.Color('#2dd4bf');
 const COLOR_HOVER_MIX = new THREE.Color('#fff7d6');
-const COLOR_HEATMAP_STOPS = [
-  new THREE.Color('#1e1b4b'), // deep indigo (low)
-  new THREE.Color('#0f766e'), // rich teal
-  new THREE.Color('#10b981'), // luminous emerald
-  new THREE.Color('#eab308'), // warm gold
-  new THREE.Color('#fef08a'), // radiant crest (high)
-] as const;
 
 const DEFAULT_BEACON_COLORS = [
   '#f5b041',
@@ -105,17 +103,8 @@ function clamp(v: number, min: number, max: number): number {
 }
 
 function sampleHeatmapRamp(t01: number, out: THREE.Color): THREE.Color {
-  const t = clamp(t01, 0, 1);
-  const segments = COLOR_HEATMAP_STOPS.length - 1;
-  const scaled = t * segments;
-  const idx = Math.min(segments - 1, Math.floor(scaled));
-  const localT = scaled - idx;
-  const c0 = COLOR_HEATMAP_STOPS[idx];
-  const c1 = COLOR_HEATMAP_STOPS[idx + 1];
-  if (!c0 || !c1) {
-    return out.set('#10b981');
-  }
-  return out.copy(c0).lerp(c1, localT);
+  const [r, g, b] = sampleHeatmapRgb(t01);
+  return out.setRGB(r / 255, g / 255, b / 255, THREE.SRGBColorSpace);
 }
 
 function extractSeatGeometriesFromGltf(gltf: GLTF): SeatAssetGeometries | null {
@@ -1348,7 +1337,7 @@ export class VenueSceneBuilder {
   private searchHaloMat: THREE.MeshBasicMaterial | null = null;
 
   // Live visual state
-  private seatColorMode: SeatColorMode = 'architectural';
+  private seatColorMode: SeatColorMode = DEFAULT_SEAT_COLOR_MODE;
   private ticketingMap: LiveEventSeatMap | null = null;
   private acousticHeatmap: VenueAcousticHeatmap | null = null;
   private heatmapMetric: AcousticHeatmapMetric = 'overallScore';
@@ -4408,7 +4397,11 @@ export class VenueSceneBuilder {
       if (!score) {
         out.set('#334155');
       } else {
-        const norm = this.normalizeHeatmapScore(score);
+        const norm = normalizeHeatmapMetric(
+          score,
+          this.acousticHeatmap,
+          this.heatmapMetric,
+        );
         sampleHeatmapRamp(norm, out);
       }
     } else {
@@ -4441,9 +4434,18 @@ export class VenueSceneBuilder {
       seat.id === this.compareSeatBId ||
       this.highlightedSeatIds.has(seat.id);
 
+    const hasHeatmapOverlay =
+      this.seatColorMode === 'acoustic-heatmap' &&
+      this.acousticHeatmap !== null &&
+      this.acousticHeatmap.venueId === this.venue.id;
+    const hasAvailabilityOverlay =
+      this.seatColorMode === 'availability' &&
+      this.ticketingMap !== null &&
+      this.ticketingMap.venueId === this.venue.id;
+
     // In availability/heatmap modes (or for selected/compare seats), tint the
     // visible chair backrest shell too so 3D seat states read crisply from behind!
-    if (isPriority || this.seatColorMode !== 'architectural') {
+    if (isPriority || hasHeatmapOverlay || hasAvailabilityOverlay) {
       return out.copy(upholsteryColor).multiplyScalar(0.88);
     }
 
@@ -4453,29 +4455,6 @@ export class VenueSceneBuilder {
       .lerp(new THREE.Color('#7a4e2c'), isWarmHall ? 0.35 : 0.1);
     const rowHash = ((seat.instanceIndex * 2654435761) >>> 24) / 255;
     return out.copy(this.baseWoodColor).multiplyScalar(1.06 + rowHash * 0.14);
-  }
-
-  private normalizeHeatmapScore(
-    score: VenueAcousticHeatmap['seats'][string],
-  ): number {
-    switch (this.heatmapMetric) {
-      case 'overallScore': {
-        const min = this.acousticHeatmap?.minScore ?? 40;
-        const max = this.acousticHeatmap?.maxScore ?? 100;
-        return clamp((score.overallScore - min) / Math.max(1, max - min), 0, 1);
-      }
-      case 'c80Db':
-        // Clarity C80 typically spans -4 dB (reverberant) to +8 dB (very clear)
-        return clamp((score.c80Db + 4) / 12, 0, 1);
-      case 'drrDb':
-        // Direct-to-Reverberant Ratio spans -10 dB to +6 dB
-        return clamp((score.drrDb + 10) / 16, 0, 1);
-      case 'rt60MidSec':
-        // Sweet-spot reverberation richness mapped 0.8 s .. 2.5 s
-        return clamp((score.rt60MidSec - 0.8) / 1.7, 0, 1);
-      case 'warmth':
-        return clamp((score.warmth - 0.7) / 0.7, 0, 1);
-    }
   }
 
   private recolorAllSeats(): void {

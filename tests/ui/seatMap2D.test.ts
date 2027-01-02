@@ -1,6 +1,12 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import type { VenueAcousticHeatmap } from '../../src/acoustics';
+import {
+  DEFAULT_SEAT_COLOR_MODE,
+  HEATMAP_CSS_GRADIENT,
+} from '../../src/engine';
+import { App } from '../../src/ui/App';
 import { SeatMap2D } from '../../src/ui/SeatMap2D';
 import { buildVenueElevationLevels } from '../../src/ui/seatMapLevels';
 import {
@@ -474,5 +480,111 @@ describe('SeatMap2D rendered SVG integration (zoom toolbar & zero dot overlap)',
         expect(countOverlappingCircles(miniCircles)).toBe(0);
       }
     }
+  });
+
+  it('defaults App to acoustic heatmap mode and renders Red -> Blue -> Green worst-average-best colors in SeatMap2D', () => {
+    // 1. App starts in acoustic heatmap mode with metric picker and Worst/Average/Best legend
+    const appMarkup = renderToStaticMarkup(createElement(App));
+    expect(appMarkup).toMatch(
+      /class="seg-btn is-active"[^>]*aria-pressed="true"[^>]*>Acoustics<\/button>/,
+    );
+    expect(appMarkup).toMatch(
+      /class="seg-btn "[^>]*aria-pressed="false"[^>]*>Hall<\/button>/,
+    );
+    expect(appMarkup).toContain('aria-label="Acoustic heatmap metric"');
+    expect(appMarkup).toContain('class="heatmap-bar"');
+    expect(appMarkup).toContain('>Worst<');
+    expect(appMarkup).toContain('>Average<');
+    expect(appMarkup).toContain('>Best<');
+    expect(appMarkup).toContain('#ef4444 0%');
+    expect(appMarkup).toContain('#3b82f6 50%');
+    expect(appMarkup).toContain('#22c55e 100%');
+
+    // 2. SeatMap2D paints worst/average/best seats red/blue/green and matches the CSS gradient bar
+    const venue = getVenueById('esplanade-concert-hall')!;
+    const levels = buildVenueElevationLevels(venue);
+    const groundSeats = levels[0]!.seats;
+    const worstSeat = groundSeats[0]!;
+    const avgSeat = groundSeats[1]!;
+    const bestSeat = groundSeats[2]!;
+
+    const heatmap: VenueAcousticHeatmap = {
+      venueId: venue.id,
+      minScore: 50,
+      maxScore: 90,
+      seats: Object.fromEntries(
+        venue.seats.map((s) => ({
+          id: s.id,
+          score:
+            s.id === worstSeat.id
+              ? 50
+              : s.id === avgSeat.id
+                ? 70
+                : s.id === bestSeat.id
+                  ? 90
+                  : 70,
+        })).map(({ id, score }) => [
+          id,
+          {
+            seatId: id,
+            c80Db: 1,
+            drrDb: 0,
+            rt60MidSec: 1.8,
+            warmth: 1.05,
+            overallScore: score,
+          },
+        ]),
+      ),
+    };
+
+    const heatmapMarkup = renderToStaticMarkup(
+      createElement(SeatMap2D, {
+        venue,
+        selectedSeatId: avgSeat.id,
+        hoveredSeatId: null,
+        compareSeatAId: null,
+        compareSeatBId: null,
+        seatColorMode: DEFAULT_SEAT_COLOR_MODE,
+        heatmapMetric: 'overallScore',
+        heatmap,
+        onSelectSeat: () => {},
+        onHoverSeat: () => {},
+        collapsed: false,
+        onToggleCollapse: () => {},
+      }),
+    );
+
+    const fillForSeat = (markup: string, seatId: string): string | null => {
+      const escaped = seatId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = new RegExp(
+        `<circle[^>]*data-seat-id="${escaped}"[^>]*fill="([^"]+)"`,
+      ).exec(markup);
+      return match?.[1] ?? null;
+    };
+
+    expect(fillForSeat(heatmapMarkup, worstSeat.id)).toBe('rgb(239, 68, 68)');
+    expect(fillForSeat(heatmapMarkup, avgSeat.id)).toBe('rgb(59, 130, 246)');
+    expect(fillForSeat(heatmapMarkup, bestSeat.id)).toBe('rgb(34, 197, 94)');
+    expect(heatmapMarkup).toContain(HEATMAP_CSS_GRADIENT);
+
+    // 3. Stale-venue heatmap never paints wrong venue scores onto dots
+    const staleMarkup = renderToStaticMarkup(
+      createElement(SeatMap2D, {
+        venue,
+        selectedSeatId: avgSeat.id,
+        hoveredSeatId: null,
+        compareSeatAId: null,
+        compareSeatBId: null,
+        seatColorMode: DEFAULT_SEAT_COLOR_MODE,
+        heatmapMetric: 'overallScore',
+        heatmap: { ...heatmap, venueId: 'different-venue' },
+        onSelectSeat: () => {},
+        onHoverSeat: () => {},
+        collapsed: false,
+        onToggleCollapse: () => {},
+      }),
+    );
+    expect(fillForSeat(staleMarkup, worstSeat.id)).not.toBe('rgb(239, 68, 68)');
+    expect(fillForSeat(staleMarkup, bestSeat.id)).not.toBe('rgb(34, 197, 94)');
   });
 });

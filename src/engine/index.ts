@@ -43,9 +43,18 @@ export {
   type AudienceMemberPlacement,
   type FloorRiserSegment,
 } from './VenueSceneBuilder';
+export {
+  HEATMAP_COLOR_STOPS,
+  HEATMAP_CSS_GRADIENT,
+  normalizeHeatmapMetric,
+  sampleHeatmapCss,
+  sampleHeatmapRgb,
+  type HeatmapColorStop,
+} from './heatmapColors';
 export { VenueViewportEngine } from './VenueViewportEngine';
 export {
   DEFAULT_GRAPHICS_SETTINGS,
+  DEFAULT_SEAT_COLOR_MODE,
   type AcousticHeatmapMetric,
   type AcousticVisualState,
   type CameraMode,

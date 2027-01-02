@@ -20,6 +20,8 @@ export type SeatColorMode =
   | 'availability'
   | 'acoustic-heatmap';
 
+export const DEFAULT_SEAT_COLOR_MODE: SeatColorMode = 'acoustic-heatmap';
+
 export type CrowdMode = 'full' | 'tickets' | 'empty';
 
 export type AcousticHeatmapMetric = keyof Omit<SeatHeatmapScore, 'seatId'>;

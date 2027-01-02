@@ -34,6 +34,7 @@ import {
   buildSymphonicOrchestraBeacons,
   DEFAULT_CROWD_HEIGHT_CM,
   DEFAULT_GRAPHICS_SETTINGS,
+  DEFAULT_SEAT_COLOR_MODE,
   DEFAULT_SIGHTLINE_HEIGHTS,
   DEFAULT_VIEWER_HEIGHT_CM,
   parseHeightQueryParam,
@@ -276,8 +277,9 @@ export function App() {
   // Viewport & Graphics State
   const [cameraMode, setCameraMode] = useState<CameraMode>('overview');
   const [fovDeg, setFovDeg] = useState<number>(50);
-  const [seatColorMode, setSeatColorMode] =
-    useState<SeatColorMode>('architectural');
+  const [seatColorMode, setSeatColorMode] = useState<SeatColorMode>(
+    DEFAULT_SEAT_COLOR_MODE,
+  );
   const [crowdMode, setCrowdMode] = useState<CrowdMode>('full');
   const [sightlineHeights, setSightlineHeights] =
     useState<SightlineHeightSettings>(initial.sightlineHeights);
