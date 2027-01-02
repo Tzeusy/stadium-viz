@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 24
         uses: actions/setup-node@v7
@@ -40,6 +42,22 @@ jobs:
 
       - name: Build static site
         run: npm run build
+
+      - name: Build frozen blog snapshot (59d3dca) into ./dist/snapshot
+        env:
+          SNAPSHOT_COMMIT: 59d3dca67a0453b88a7826d2e597083c34793140b3732e5dcbf1b2a118f52aef
+        run: |
+          SNAPSHOT_DIR="${RUNNER_TEMP}/stadium-viz-snapshot"
+          rm -rf "${SNAPSHOT_DIR}"
+          git worktree add --detach "${SNAPSHOT_DIR}" "${SNAPSHOT_COMMIT}"
+          trap 'git worktree remove --force "${SNAPSHOT_DIR}" || true' EXIT
+          (
+            cd "${SNAPSHOT_DIR}"
+            npm ci --ignore-scripts
+            npm run build
+          )
+          rm -rf ./dist/snapshot
+          cp -R "${SNAPSHOT_DIR}/dist" ./dist/snapshot
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v5
