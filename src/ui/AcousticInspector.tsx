@@ -1,9 +1,10 @@
-import { memo } from 'react';
+import { memo, useEffect, useRef, useState, type Ref } from 'react';
 import {
   Activity,
   AlertTriangle,
   ArrowLeftRight,
   ChevronRight,
+  Info,
   Loader2,
   Pin,
   X,
@@ -14,6 +15,12 @@ import {
   type SlapBackRisk,
 } from '../acoustics';
 import type { Seat, SightlineQuality } from '../venues/types';
+import {
+  ACOUSTIC_GUIDE_ENTRIES,
+  METRIC_GRID_GUIDE_IDS,
+  interpretAcousticMetric,
+  type AcousticGuideId,
+} from './acousticGuide';
 
 export interface AcousticInspectorProps {
   readonly seat: Seat | null;
@@ -365,9 +372,90 @@ export const AcousticInspector = memo(function AcousticInspector({
   collapsed,
   onToggleCollapse,
 }: AcousticInspectorProps) {
+  const [activeInfoId, setActiveInfoId] = useState<AcousticGuideId | null>(null);
+  const asideRef = useRef<HTMLElement | null>(null);
+  const guideCardRef = useRef<HTMLDivElement | null>(null);
+
   const isCurrentA = Boolean(seat && compareSeatA && seat.id === compareSeatA.id);
   const isCurrentB = Boolean(seat && compareSeatB && seat.id === compareSeatB.id);
   const bothPinned = Boolean(compareSeatA && compareSeatB);
+
+  const toggleGuide = (id: AcousticGuideId) => {
+    setActiveInfoId((prev) => (prev === id ? null : id));
+  };
+
+  const closeGuide = (restoreFocus: boolean) => {
+    const closingId = activeInfoId;
+    setActiveInfoId(null);
+    if (!restoreFocus || !closingId) return;
+    window.requestAnimationFrame(() => {
+      const trigger = asideRef.current?.querySelector<HTMLButtonElement>(
+        `[data-guide-trigger="${closingId}"]`,
+      );
+      if (trigger && trigger.isConnected) {
+        trigger.focus();
+      }
+    });
+  };
+
+  useEffect(() => {
+    if (collapsed || !seat) {
+      setActiveInfoId(null);
+    }
+  }, [collapsed, seat]);
+
+  useEffect(() => {
+    if (!activeInfoId) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      // Let active modal dialogs/popovers handle Escape first
+      if (document.querySelector('[role="dialog"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const closingId = activeInfoId;
+      setActiveInfoId(null);
+      window.requestAnimationFrame(() => {
+        const trigger = asideRef.current?.querySelector<HTMLButtonElement>(
+          `[data-guide-trigger="${closingId}"]`,
+        );
+        if (trigger && trigger.isConnected) {
+          trigger.focus();
+        }
+      });
+    };
+
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [activeInfoId]);
+
+  useEffect(() => {
+    if (!activeInfoId) return;
+    const frameId = window.requestAnimationFrame(() => {
+      const card = guideCardRef.current;
+      if (!card || typeof card.scrollIntoView !== 'function') return;
+      const appReducedMotion =
+        asideRef.current
+          ?.closest('.app-root')
+          ?.getAttribute('data-reduced-motion') === 'true';
+      const prefersReducedMotion =
+        appReducedMotion ||
+        Boolean(
+          typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)')?.matches,
+        );
+      card.scrollIntoView({
+        block: 'nearest',
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+      });
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [activeInfoId]);
+
+  const activeGridGuideId =
+    activeInfoId && METRIC_GRID_GUIDE_IDS.includes(activeInfoId)
+      ? activeInfoId
+      : null;
 
   const ringRadius = 24;
   const ringCircumference = 2 * Math.PI * ringRadius;
@@ -398,6 +486,7 @@ export const AcousticInspector = memo(function AcousticInspector({
       )}
 
       <aside
+        ref={asideRef}
         className={`side-panel side-panel--right hud-surface hud-interactive ${
           collapsed ? 'is-collapsed-right' : ''
         }`}
@@ -634,7 +723,16 @@ export const AcousticInspector = memo(function AcousticInspector({
               {/* ISO 3382-1 Acoustic Analysis */}
               <section className="panel-section">
                 <div className="section-heading">
-                  <span>ISO 3382-1 Acoustics</span>
+                  <div className="section-heading-title">
+                    <span>ISO 3382-1 Acoustics</span>
+                    <SectionInfoTrigger
+                      guideId="overall"
+                      label="ISO 3382-1 Acoustics"
+                      isOpen={activeInfoId === 'overall'}
+                      collapsed={collapsed}
+                      onToggle={toggleGuide}
+                    />
+                  </div>
                   {isSimulating && (
                     <span className="sim-status-row" style={{ fontSize: 10.5 }}>
                       <Loader2 size={11} className="spin-icon" />
@@ -642,6 +740,16 @@ export const AcousticInspector = memo(function AcousticInspector({
                     </span>
                   )}
                 </div>
+
+                {activeInfoId === 'overall' && (
+                  <AcousticGuideCard
+                    ref={guideCardRef}
+                    guideId="overall"
+                    analysis={analysis}
+                    collapsed={collapsed}
+                    onClose={() => closeGuide(true)}
+                  />
+                )}
 
                 {simulationError && (
                   <div className="inline-error" role="alert">
@@ -717,78 +825,104 @@ export const AcousticInspector = memo(function AcousticInspector({
                     )}
 
                     <div className="metric-grid">
-                      <div className="metric-cell">
-                        <span className="metric-code">RT60</span>
-                        <span className="metric-val">
-                          {analysis.rt60MidSec.toFixed(2)} s
-                        </span>
-                        <span className="metric-sub">Reverb</span>
-                      </div>
-                      <div className="metric-cell">
-                        <span className="metric-code">EDT</span>
-                        <span className="metric-val">
-                          {analysis.edtSec.toFixed(2)} s
-                        </span>
-                        <span className="metric-sub">Early decay</span>
-                      </div>
-                      <div className="metric-cell">
-                        <span className="metric-code">C80</span>
-                        <span className="metric-val">
-                          {formatSigned(analysis.c80Db, 1)} dB
-                        </span>
-                        <span className="metric-sub">Clarity</span>
-                      </div>
-                      <div className="metric-cell">
-                        <span className="metric-code">D50</span>
-                        <span className="metric-val">
-                          {Math.round(analysis.d50Pct)}%
-                        </span>
-                        <span className="metric-sub">Definition</span>
-                      </div>
-                      <div className="metric-cell">
-                        <span className="metric-code">DRR</span>
-                        <span className="metric-val">
-                          {formatSigned(analysis.drrDb, 1)} dB
-                        </span>
-                        <span className="metric-sub">Direct/Rev</span>
-                      </div>
-                      <div className="metric-cell">
-                        <span className="metric-code">ITDG</span>
-                        <span className="metric-val">
-                          {analysis.itdgMs.toFixed(1)} ms
-                        </span>
-                        <span className="metric-sub">Intimacy</span>
-                      </div>
-                      <div className="metric-cell">
-                        <span className="metric-code">LF80</span>
-                        <span className="metric-val">
-                          {Math.round(analysis.lf80 * 100)}%
-                        </span>
-                        <span className="metric-sub">Lateral</span>
-                      </div>
-                      <div className="metric-cell">
-                        <span className="metric-code">Bass Ratio</span>
-                        <span className="metric-val">
-                          {analysis.bassRatio.toFixed(2)}
-                        </span>
-                        <span className="metric-sub">Warmth</span>
-                      </div>
-                      <div className="metric-cell">
-                        <span className="metric-code">Slap-Back</span>
-                        {(() => {
-                          const tone = slapBackTone(analysis.slapBackRisk);
-                          return (
-                            <span
-                              className="metric-val"
-                              style={{ color: tone.color }}
-                            >
-                              {tone.label}
-                            </span>
-                          );
-                        })()}
-                        <span className="metric-sub">Echo risk</span>
-                      </div>
+                      <MetricCellButton
+                        guideId="rt60"
+                        code="RT60"
+                        value={`${analysis.rt60MidSec.toFixed(2)} s`}
+                        sub="Reverb"
+                        isActive={activeInfoId === 'rt60'}
+                        collapsed={collapsed}
+                        onToggle={toggleGuide}
+                      />
+                      <MetricCellButton
+                        guideId="edt"
+                        code="EDT"
+                        value={`${analysis.edtSec.toFixed(2)} s`}
+                        sub="Early decay"
+                        isActive={activeInfoId === 'edt'}
+                        collapsed={collapsed}
+                        onToggle={toggleGuide}
+                      />
+                      <MetricCellButton
+                        guideId="c80"
+                        code="C80"
+                        value={`${formatSigned(analysis.c80Db, 1)} dB`}
+                        sub="Clarity"
+                        isActive={activeInfoId === 'c80'}
+                        collapsed={collapsed}
+                        onToggle={toggleGuide}
+                      />
+                      <MetricCellButton
+                        guideId="d50"
+                        code="D50"
+                        value={`${Math.round(analysis.d50Pct)}%`}
+                        sub="Definition"
+                        isActive={activeInfoId === 'd50'}
+                        collapsed={collapsed}
+                        onToggle={toggleGuide}
+                      />
+                      <MetricCellButton
+                        guideId="drr"
+                        code="DRR"
+                        value={`${formatSigned(analysis.drrDb, 1)} dB`}
+                        sub="Direct/Rev"
+                        isActive={activeInfoId === 'drr'}
+                        collapsed={collapsed}
+                        onToggle={toggleGuide}
+                      />
+                      <MetricCellButton
+                        guideId="itdg"
+                        code="ITDG"
+                        value={`${analysis.itdgMs.toFixed(1)} ms`}
+                        sub="Intimacy"
+                        isActive={activeInfoId === 'itdg'}
+                        collapsed={collapsed}
+                        onToggle={toggleGuide}
+                      />
+                      <MetricCellButton
+                        guideId="lf80"
+                        code="LF80"
+                        value={`${Math.round(analysis.lf80 * 100)}%`}
+                        sub="Lateral"
+                        isActive={activeInfoId === 'lf80'}
+                        collapsed={collapsed}
+                        onToggle={toggleGuide}
+                      />
+                      <MetricCellButton
+                        guideId="bassRatio"
+                        code="Bass Ratio"
+                        value={analysis.bassRatio.toFixed(2)}
+                        sub="Warmth"
+                        isActive={activeInfoId === 'bassRatio'}
+                        collapsed={collapsed}
+                        onToggle={toggleGuide}
+                      />
+                      {(() => {
+                        const tone = slapBackTone(analysis.slapBackRisk);
+                        return (
+                          <MetricCellButton
+                            guideId="slapBack"
+                            code="Slap-Back"
+                            value={tone.label}
+                            valueColor={tone.color}
+                            sub="Echo risk"
+                            isActive={activeInfoId === 'slapBack'}
+                            collapsed={collapsed}
+                            onToggle={toggleGuide}
+                          />
+                        );
+                      })()}
                     </div>
+
+                    {activeGridGuideId && (
+                      <AcousticGuideCard
+                        ref={guideCardRef}
+                        guideId={activeGridGuideId}
+                        analysis={analysis}
+                        collapsed={collapsed}
+                        onClose={() => closeGuide(true)}
+                      />
+                    )}
                   </>
                 )}
               </section>
@@ -797,11 +931,27 @@ export const AcousticInspector = memo(function AcousticInspector({
               {analysis && (
                 <section className="panel-section">
                   <div className="section-heading">
-                    <span>Octave Frequency Response</span>
-                    <span className="mono" style={{ fontSize: 10 }}>
-                      dB
-                    </span>
+                    <div className="section-heading-title">
+                      <span>Octave Frequency Response</span>
+                      <SectionInfoTrigger
+                        guideId="frequencyResponse"
+                        label="Octave Frequency Response"
+                        isOpen={activeInfoId === 'frequencyResponse'}
+                        collapsed={collapsed}
+                        onToggle={toggleGuide}
+                      />
+                    </div>
+                    <span className="section-heading-unit mono">dB</span>
                   </div>
+                  {activeInfoId === 'frequencyResponse' && (
+                    <AcousticGuideCard
+                      ref={guideCardRef}
+                      guideId="frequencyResponse"
+                      analysis={analysis}
+                      collapsed={collapsed}
+                      onClose={() => closeGuide(true)}
+                    />
+                  )}
                   <OctaveResponseChart values={analysis.frequencyResponseDb} />
                 </section>
               )}
@@ -810,11 +960,29 @@ export const AcousticInspector = memo(function AcousticInspector({
               {analysis && (
                 <section className="panel-section">
                   <div className="section-heading">
-                    <span>Schroeder Decay (EDC)</span>
-                    <span className="mono" style={{ fontSize: 10 }}>
+                    <div className="section-heading-title">
+                      <span>Schroeder Decay (EDC)</span>
+                      <SectionInfoTrigger
+                        guideId="schroederEdc"
+                        label="Schroeder Decay (EDC)"
+                        isOpen={activeInfoId === 'schroederEdc'}
+                        collapsed={collapsed}
+                        onToggle={toggleGuide}
+                      />
+                    </div>
+                    <span className="section-heading-unit mono">
                       0 to −60 dB
                     </span>
                   </div>
+                  {activeInfoId === 'schroederEdc' && (
+                    <AcousticGuideCard
+                      ref={guideCardRef}
+                      guideId="schroederEdc"
+                      analysis={analysis}
+                      collapsed={collapsed}
+                      onClose={() => closeGuide(true)}
+                    />
+                  )}
                   <SchroederDecayChart analysis={analysis} />
                 </section>
               )}
@@ -872,5 +1040,190 @@ function CompareRow({
       <td>{fmtVal(b)}</td>
       <td className={deltaClass}>{deltaStr}</td>
     </tr>
+  );
+}
+
+function guidePanelDomId(guideId: AcousticGuideId): string {
+  return `acoustic-guide-panel-${guideId}`;
+}
+
+function SectionInfoTrigger({
+  guideId,
+  label,
+  isOpen,
+  collapsed,
+  onToggle,
+}: {
+  readonly guideId: AcousticGuideId;
+  readonly label: string;
+  readonly isOpen: boolean;
+  readonly collapsed: boolean;
+  readonly onToggle: (id: AcousticGuideId) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`section-info-btn ${isOpen ? 'is-active' : ''}`}
+      data-guide-trigger={guideId}
+      onClick={() => onToggle(guideId)}
+      aria-label={`Explain ${label}`}
+      aria-expanded={isOpen}
+      aria-controls={isOpen ? guidePanelDomId(guideId) : undefined}
+      title={`What ${label} means`}
+      tabIndex={collapsed ? -1 : 0}
+    >
+      <Info size={12} strokeWidth={1.85} aria-hidden="true" />
+    </button>
+  );
+}
+
+function MetricCellButton({
+  guideId,
+  code,
+  value,
+  valueColor,
+  sub,
+  isActive,
+  collapsed,
+  onToggle,
+}: {
+  readonly guideId: AcousticGuideId;
+  readonly code: string;
+  readonly value: string;
+  readonly valueColor?: string;
+  readonly sub: string;
+  readonly isActive: boolean;
+  readonly collapsed: boolean;
+  readonly onToggle: (id: AcousticGuideId) => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`metric-cell metric-cell--interactive ${isActive ? 'is-active' : ''}`}
+      data-guide-trigger={guideId}
+      onClick={() => onToggle(guideId)}
+      aria-expanded={isActive}
+      aria-controls={isActive ? guidePanelDomId(guideId) : undefined}
+      aria-label={`${code} (${sub}): ${value}`}
+      title={`Explain ${code} (${sub})`}
+      tabIndex={collapsed ? -1 : 0}
+    >
+      <span className="metric-cell-head">
+        <span className="metric-code">{code}</span>
+        <Info
+          size={10}
+          strokeWidth={1.85}
+          className="metric-info-icon"
+          aria-hidden="true"
+        />
+      </span>
+      <span
+        className="metric-val"
+        style={valueColor ? { color: valueColor } : undefined}
+      >
+        {value}
+      </span>
+      <span className="metric-sub">{sub}</span>
+    </button>
+  );
+}
+
+export interface AcousticGuideCardProps {
+  readonly guideId: AcousticGuideId;
+  readonly analysis: SeatAcousticAnalysis | null;
+  readonly collapsed?: boolean;
+  readonly onClose: () => void;
+  readonly ref?: Ref<HTMLDivElement>;
+}
+
+export function AcousticGuideCard({
+  guideId,
+  analysis,
+  collapsed = false,
+  onClose,
+  ref,
+}: AcousticGuideCardProps) {
+  const entry = ACOUSTIC_GUIDE_ENTRIES[guideId];
+  const interpretation = analysis
+    ? interpretAcousticMetric(guideId, analysis)
+    : null;
+  const panelId = guidePanelDomId(guideId);
+  const titleId = `${panelId}-title`;
+
+  return (
+    <div
+      ref={ref}
+      id={panelId}
+      className="metric-guide-card"
+      role="region"
+      aria-labelledby={titleId}
+    >
+      <div className="metric-guide-header">
+        <div className="metric-guide-title-wrap">
+          <span className="metric-guide-code mono">{entry.code}</span>
+          <span id={titleId} className="metric-guide-title">
+            {entry.title}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="metric-guide-close"
+          onClick={onClose}
+          aria-label={`Close ${entry.code} explanation`}
+          tabIndex={collapsed ? -1 : 0}
+        >
+          <X size={12} strokeWidth={1.9} aria-hidden="true" />
+        </button>
+      </div>
+
+      {interpretation && (
+        <div className="metric-guide-live">
+          <div className="metric-guide-live-top">
+            <span className="metric-guide-live-label">This seat</span>
+            <span className="metric-guide-live-val mono">
+              {interpretation.reading}
+            </span>
+            <span
+              className={`guide-verdict guide-verdict--${interpretation.tone}`}
+            >
+              {interpretation.verdict}
+            </span>
+          </div>
+          <p className="metric-guide-live-detail">{interpretation.detail}</p>
+        </div>
+      )}
+
+      <div className="metric-guide-body">
+        <div className="metric-guide-block">
+          <span className="metric-guide-label">What it is</span>
+          <p className="metric-guide-text">{entry.whatItIs}</p>
+        </div>
+
+        <div className="metric-guide-block">
+          <span className="metric-guide-label">What it does to sound</span>
+          <p className="metric-guide-text">{entry.soundEffect}</p>
+        </div>
+
+        <div className="metric-guide-block">
+          <span className="metric-guide-label">How to read the numbers</span>
+          <table
+            className="guide-range-table"
+            aria-label={`${entry.code} reference ranges`}
+          >
+            <tbody>
+              {entry.ranges.map((row) => (
+                <tr key={row.label}>
+                  <th scope="row" className="guide-range-name">
+                    {row.label}
+                  </th>
+                  <td className="guide-range-val mono">{row.range}</td>
+                  <td className="guide-range-feel">{row.feel}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
   );
 }

@@ -29,6 +29,7 @@ export const PROJECT_INFO = {
 export const WHAT_THIS_IS_PARAGRAPHS: readonly string[] = [
   'Stadium Viz is an interactive 3D sightline viewer and real-time spatial acoustic simulator for concert halls, arenas, and stadiums that runs directly in the browser.',
   'Pick any seat in the 3D hall or 2D tier map to inspect the seated stage view, compare two seats side by side, trace early and late sound reflections, and audition orchestral recordings or your own audio through simulated room acoustics.',
+  'This is a fully static site hosted directly from the source repository, with no backend storing any user data whatsoever — seat queries, simulations, and any audio files you load stay entirely in your browser.',
 ];
 
 export const MODEL_DISCLAIMER =
@@ -58,6 +59,12 @@ export const HOW_IT_WAS_BUILT_ITEMS: readonly BuildHighlightItem[] = [
     label: 'Venue-agnostic core',
     detail:
       'Rendering, acoustics, audio playback, and natural-language seat search consume typed VenueDefinition datasets without venue-specific hardcoding.',
+  },
+  {
+    id: 'hosting',
+    label: 'Static hosting',
+    detail:
+      'Built and deployed directly from the source repository to GitHub Pages as static client-side assets, with no backend server or user data storage.',
   },
 ];
 

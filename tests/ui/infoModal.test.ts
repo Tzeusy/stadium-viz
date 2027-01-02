@@ -115,6 +115,11 @@ describe('About / Info section data and modal', () => {
     expect(markup).toContain('Venue details');
     expect(markup).toContain('Credits &amp; resources');
 
+    // Static hosting & zero-backend privacy details
+    expect(markup).toContain('fully static site hosted directly from the source repository');
+    expect(markup).toContain('no backend storing any user data whatsoever');
+    expect(markup).toContain('Static hosting');
+
     // Default blog post & repository links open safely in a new tab
     expect(markup).toContain(
       'href="https://tze.how/blog/stadium-visualization"',
