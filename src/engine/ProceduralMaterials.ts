@@ -18,6 +18,7 @@ export interface VenueMaterialSet {
   readonly balconySoffit: THREE.MeshStandardMaterial;
   readonly canopyPanel: THREE.MeshStandardMaterial;
   readonly translucentCanopy: THREE.MeshStandardMaterial;
+  readonly balustradeGlass: THREE.MeshStandardMaterial;
   readonly metalRail: THREE.MeshStandardMaterial;
   readonly darkSteel: THREE.MeshStandardMaterial;
   readonly organPipe: THREE.MeshStandardMaterial;
@@ -682,6 +683,16 @@ export class ProceduralMaterialLibrary {
       side: THREE.DoubleSide,
     });
 
+    const balustradeGlass = new THREE.MeshStandardMaterial({
+      color: new THREE.Color('#dcebf4'),
+      roughness: 0.1,
+      metalness: 0.16,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
     const metalRail = new THREE.MeshStandardMaterial({
       color: new THREE.Color(palette.metalRailHex),
       map: this.brushedMetalPair.map,
@@ -799,6 +810,7 @@ export class ProceduralMaterialLibrary {
       balconySoffit,
       canopyPanel,
       translucentCanopy,
+      balustradeGlass,
       metalRail,
       darkSteel,
       organPipe,
@@ -824,6 +836,7 @@ export class ProceduralMaterialLibrary {
       balconySoffit,
       canopyPanel,
       translucentCanopy,
+      balustradeGlass,
       metalRail,
       darkSteel,
       organPipe,

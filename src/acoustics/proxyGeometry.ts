@@ -378,8 +378,8 @@ export function buildAcousticProxyMesh(
 
   for (const b of venue.balconies) {
     const outerX = Math.min(halfW, b.sideOuterX);
-    const parapetH = b.parapetHeightM ?? 0.50;
-    const sideParapetH = b.sideParapetHeightM ?? 0.42;
+    const parapetH = b.parapetHeightM ?? 0.66;
+    const sideParapetH = b.sideParapetHeightM ?? 0.72;
     const fasciaTopY = b.frontY + parapetH;
     const isCurved = (b.frontCurveDepthM ?? 0) > 0.01;
 

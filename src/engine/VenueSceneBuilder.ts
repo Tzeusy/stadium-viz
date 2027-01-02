@@ -3304,15 +3304,26 @@ export class VenueSceneBuilder {
     const fullW = outerX * 2;
     const rearDepth = Math.max(0.8, b.rearZ - b.frontZ);
     const rearMidZ = (b.frontZ + b.rearZ) / 2;
-    const parapetH = b.parapetHeightM ?? 0.50;
-    const sideParapetH = b.sideParapetHeightM ?? 0.42;
+    const parapetH = b.parapetHeightM ?? 0.66;
+    const sideParapetH = b.sideParapetHeightM ?? 0.72;
     const fasciaH = Math.max(0.55, b.frontY - b.soffitFrontY + parapetH);
-    const railY = b.frontY + parapetH + 0.14;
+    const fasciaTopY = b.soffitFrontY + fasciaH;
+    const railH = Math.max(parapetH + 0.24, b.railHeightM ?? parapetH + 0.44);
+    const railY = b.frontY + railH;
     const isCurved = (b.frontCurveDepthM ?? 0) > 0.01;
     const hasSideGalleries =
       b.hasSideGalleries !== false &&
       b.sideEndZ > b.sideStartZ &&
       outerX > b.sideInnerX + 0.05;
+    // Clamp front parapet fascia & balustrade to ±sideInnerX when side wings join the balcony
+    const fasciaOuterX = hasSideGalleries
+      ? Math.min(outerX, b.sideInnerX)
+      : outerX;
+    const fasciaW = fasciaOuterX * 2;
+    const railRadius = 0.028;
+    const baseShoeH = 0.055;
+    const postRadius = 0.016;
+    const postDummy = new THREE.Object3D();
 
     if (isCurved) {
       // 1. Curved horseshoe / fan rear balcony subdivided across 16 smooth segments
@@ -3334,17 +3345,13 @@ export class VenueSceneBuilder {
       rearDeck.receiveShadow = true;
       group.add(rearDeck);
 
-      // Clamp curved parapet fascia & handrail to ±sideInnerX when side wings join the horseshoe
-      const fasciaOuterX = hasSideGalleries
-        ? Math.min(outerX, b.sideInnerX)
-        : outerX;
       const fXs: number[] = [];
       const fFzs: number[] = [];
       for (let i = 0; i <= segments; i += 1) {
         const x =
           i === halfSeg
             ? 0
-            : -fasciaOuterX + (i / segments) * (fasciaOuterX * 2);
+            : -fasciaOuterX + (i / segments) * fasciaW;
         fXs.push(x);
         fFzs.push(balconyFrontZAtX(b, x, halfW));
       }
@@ -3355,7 +3362,7 @@ export class VenueSceneBuilder {
           fFzs.map((z) => z - 0.25),
           fFzs.map((z) => z + 0.09),
           b.soffitFrontY,
-          b.soffitFrontY + fasciaH,
+          fasciaTopY,
         ),
         mats.woodPrimary,
       );
@@ -3383,14 +3390,72 @@ export class VenueSceneBuilder {
       );
       group.add(fasciaLed);
 
+      // Curved safety balustrade: base clamp shoe + clear tempered glass + stanchions + brushed metal top handrail
+      const rearRailingGroup = new THREE.Group();
+      rearRailingGroup.name = 'BalconyRearRailing';
+
+      const baseShoe = new THREE.Mesh(
+        createCurvedRibbonGeometry(
+          fXs,
+          fFzs.map((z) => z - 0.095),
+          fFzs.map((z) => z - 0.025),
+          fasciaTopY,
+          fasciaTopY + baseShoeH,
+        ),
+        mats.metalRail,
+      );
+      baseShoe.name = 'BalconyRailBaseShoe';
+      rearRailingGroup.add(baseShoe);
+
+      const glassBotY = fasciaTopY + baseShoeH * 0.7;
+      const glassTopY = Math.max(glassBotY + 0.06, railY - railRadius * 0.7);
+      const glassMesh = new THREE.Mesh(
+        createCurvedRibbonGeometry(
+          fXs,
+          fFzs.map((z) => z - 0.072),
+          fFzs.map((z) => z - 0.048),
+          glassBotY,
+          glassTopY,
+        ),
+        mats.balustradeGlass,
+      );
+      glassMesh.name = 'BalconyGlassBalustrade';
+      glassMesh.userData.isTransparentBalustrade = true;
+      rearRailingGroup.add(glassMesh);
+
       const railCurve = new THREE.CatmullRomCurve3(
         fXs.map((x, i) => new THREE.Vector3(x, railY, fFzs[i]! - 0.06)),
       );
       const rearRail = new THREE.Mesh(
-        new THREE.TubeGeometry(railCurve, 24, 0.022, 8, false),
+        new THREE.TubeGeometry(railCurve, 28, railRadius, 10, false),
         mats.metalRail,
       );
-      group.add(rearRail);
+      rearRail.name = 'BalconyTopHandrail';
+      rearRailingGroup.add(rearRail);
+
+      const postH = Math.max(0.08, railY - fasciaTopY);
+      const postCount = Math.max(4, Math.ceil(fasciaW / 2.2) + 1);
+      const postSpan = Math.max(0.4, fasciaW - 0.12);
+      const postInst = new THREE.InstancedMesh(
+        new THREE.CylinderGeometry(postRadius, postRadius, postH, 8),
+        mats.metalRail,
+        postCount,
+      );
+      postInst.name = 'BalconyRailPosts';
+      for (let i = 0; i < postCount; i += 1) {
+        const u = i / (postCount - 1) - 0.5;
+        const px = u * postSpan;
+        const pz = balconyFrontZAtX(b, px, halfW) - 0.06;
+        postDummy.position.set(px, fasciaTopY + postH / 2, pz);
+        postDummy.rotation.set(0, 0, 0);
+        postDummy.scale.set(1, 1, 1);
+        postDummy.updateMatrix();
+        postInst.setMatrixAt(i, postDummy.matrix);
+      }
+      postInst.instanceMatrix.needsUpdate = true;
+      rearRailingGroup.add(postInst);
+
+      group.add(rearRailingGroup);
     } else {
       // 1. Sloped rear center balcony wedge (exact top deck & underside soffit profile!)
       const deckShape = new THREE.Shape();
@@ -3415,7 +3480,7 @@ export class VenueSceneBuilder {
 
       // Sculptural beveled acoustic timber/concrete front parapet fascia
       const fascia = new THREE.Mesh(
-        new THREE.BoxGeometry(fullW, fasciaH, 0.34),
+        new THREE.BoxGeometry(fasciaW, fasciaH, 0.34),
         mats.woodPrimary,
       );
       fascia.position.set(0, b.soffitFrontY + fasciaH / 2, b.frontZ - 0.08);
@@ -3425,20 +3490,67 @@ export class VenueSceneBuilder {
 
       // Warm architectural fascia cove LED accent strip
       const fasciaLed = new THREE.Mesh(
-        new THREE.BoxGeometry(fullW - 0.6, 0.075, 0.08),
+        new THREE.BoxGeometry(Math.max(0.4, fasciaW - 0.6), 0.075, 0.08),
         mats.aisleLed,
       );
       fasciaLed.position.set(0, b.soffitFrontY + 0.14, b.frontZ - 0.25);
       group.add(fasciaLed);
 
-      // Slim low brushed metallic safety handrail along top of rear balcony front edge
-      const rearRail = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.022, 0.022, fullW, 10),
+      // Straight safety balustrade: base clamp shoe + clear tempered glass + stanchions + brushed metal top handrail
+      const rearRailingGroup = new THREE.Group();
+      rearRailingGroup.name = 'BalconyRearRailing';
+      const railZ = b.frontZ - 0.06;
+
+      const baseShoe = new THREE.Mesh(
+        new THREE.BoxGeometry(fasciaW, baseShoeH, 0.075),
         mats.metalRail,
       );
+      baseShoe.name = 'BalconyRailBaseShoe';
+      baseShoe.position.set(0, fasciaTopY + baseShoeH / 2, railZ);
+      rearRailingGroup.add(baseShoe);
+
+      const glassBotY = fasciaTopY + baseShoeH * 0.7;
+      const glassTopY = Math.max(glassBotY + 0.06, railY - railRadius * 0.7);
+      const glassH = glassTopY - glassBotY;
+      const glassMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(Math.max(0.2, fasciaW - 0.08), glassH, 0.024),
+        mats.balustradeGlass,
+      );
+      glassMesh.name = 'BalconyGlassBalustrade';
+      glassMesh.userData.isTransparentBalustrade = true;
+      glassMesh.position.set(0, glassBotY + glassH / 2, railZ);
+      rearRailingGroup.add(glassMesh);
+
+      const rearRail = new THREE.Mesh(
+        new THREE.CylinderGeometry(railRadius, railRadius, fasciaW + 0.056, 12),
+        mats.metalRail,
+      );
+      rearRail.name = 'BalconyTopHandrail';
       rearRail.rotation.z = Math.PI / 2;
-      rearRail.position.set(0, railY, b.frontZ - 0.06);
-      group.add(rearRail);
+      rearRail.position.set(0, railY, railZ);
+      rearRailingGroup.add(rearRail);
+
+      const postH = Math.max(0.08, railY - fasciaTopY);
+      const postCount = Math.max(4, Math.ceil(fasciaW / 2.2) + 1);
+      const postSpan = Math.max(0.4, fasciaW - 0.12);
+      const postInst = new THREE.InstancedMesh(
+        new THREE.CylinderGeometry(postRadius, postRadius, postH, 8),
+        mats.metalRail,
+        postCount,
+      );
+      postInst.name = 'BalconyRailPosts';
+      for (let i = 0; i < postCount; i += 1) {
+        const u = i / (postCount - 1) - 0.5;
+        postDummy.position.set(u * postSpan, fasciaTopY + postH / 2, railZ);
+        postDummy.rotation.set(0, 0, 0);
+        postDummy.scale.set(1, 1, 1);
+        postDummy.updateMatrix();
+        postInst.setMatrixAt(i, postDummy.matrix);
+      }
+      postInst.instanceMatrix.needsUpdate = true;
+      rearRailingGroup.add(postInst);
+
+      group.add(rearRailingGroup);
     }
 
     // 2. Side gallery balconies (left & right wings — omitted for rear-only balconies)
@@ -3459,6 +3571,12 @@ export class VenueSceneBuilder {
       );
       const sideSlabH = Math.max(0.25, b.sideFrontY - sideSoffitY);
       const sideFasciaH = sideSlabH + sideParapetH;
+      const sideFasciaTopY = sideSoffitY + sideFasciaH;
+      const sideRailH = Math.max(
+        sideParapetH + 0.24,
+        b.sideRailHeightM ?? sideParapetH + 0.48,
+      );
+      const sideRailY = b.sideFrontY + sideRailH;
       const needsCornerFill =
         !isCurved &&
         b.rearZ > b.frontZ + 0.5 &&
@@ -3520,7 +3638,7 @@ export class VenueSceneBuilder {
 
         // Warm underside gallery glow strip
         const sideLed = new THREE.Mesh(
-          new THREE.BoxGeometry(0.08, 0.065, sideLen - 0.5),
+          new THREE.BoxGeometry(0.08, 0.065, Math.max(0.4, sideLen - 0.5)),
           mats.aisleLed,
         );
         sideLed.position.set(
@@ -3530,18 +3648,161 @@ export class VenueSceneBuilder {
         );
         group.add(sideLed);
 
-        // Slim low brushed metal side gallery handrail
-        const sideRail = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.022, 0.022, sideLen, 10),
+        // Side gallery safety balustrade: base shoe + clear tempered glass + stanchions + brushed metal top handrail + front end-cap guard
+        const sideRailingGroup = new THREE.Group();
+        sideRailingGroup.name =
+          sign < 0 ? 'BalconySideRailing_L' : 'BalconySideRailing_R';
+
+        const sideBaseShoe = new THREE.Mesh(
+          new THREE.BoxGeometry(0.075, baseShoeH, sideLen),
           mats.metalRail,
         );
-        sideRail.rotation.x = Math.PI / 2;
-        sideRail.position.set(
+        sideBaseShoe.name = 'BalconyRailBaseShoe';
+        sideBaseShoe.position.set(
           innerEdgeX,
-          b.sideFrontY + sideParapetH + 0.12,
+          sideFasciaTopY + baseShoeH / 2,
           sideMidZ,
         );
-        group.add(sideRail);
+        sideRailingGroup.add(sideBaseShoe);
+
+        const sideGlassBotY = sideFasciaTopY + baseShoeH * 0.7;
+        const sideGlassTopY = Math.max(
+          sideGlassBotY + 0.06,
+          sideRailY - railRadius * 0.7,
+        );
+        const sideGlassH = sideGlassTopY - sideGlassBotY;
+        const sideGlass = new THREE.Mesh(
+          new THREE.BoxGeometry(
+            0.024,
+            sideGlassH,
+            Math.max(0.2, sideLen - 0.08),
+          ),
+          mats.balustradeGlass,
+        );
+        sideGlass.name = 'BalconyGlassBalustrade';
+        sideGlass.userData.isTransparentBalustrade = true;
+        sideGlass.position.set(
+          innerEdgeX,
+          sideGlassBotY + sideGlassH / 2,
+          sideMidZ,
+        );
+        sideRailingGroup.add(sideGlass);
+
+        const sideRail = new THREE.Mesh(
+          new THREE.CylinderGeometry(railRadius, railRadius, sideLen + 0.056, 12),
+          mats.metalRail,
+        );
+        sideRail.name = 'BalconyTopHandrail';
+        sideRail.rotation.x = Math.PI / 2;
+        sideRail.position.set(innerEdgeX, sideRailY, sideMidZ);
+        sideRailingGroup.add(sideRail);
+
+        const sidePostH = Math.max(0.08, sideRailY - sideFasciaTopY);
+        // Steep upper galleries with tall frameless base-shoe glass (>0.58 m) cantilever from the
+        // continuous base shoe and anchor at the rear junction post so zero vertical corner/middle
+        // mullions cross patrons' steep downward sightlines through the glass.
+        const isFramelessTallGlass = sidePostH > 0.58;
+        const sidePostCount = isFramelessTallGlass
+          ? 1
+          : Math.max(3, Math.ceil(sideLen / 2.2) + 1);
+        const sidePostInst = new THREE.InstancedMesh(
+          new THREE.CylinderGeometry(postRadius, postRadius, sidePostH, 8),
+          mats.metalRail,
+          sidePostCount,
+        );
+        sidePostInst.name = 'BalconyRailPosts';
+        for (let i = 0; i < sidePostCount; i += 1) {
+          const pz = isFramelessTallGlass
+            ? b.sideEndZ
+            : b.sideStartZ + (i / (sidePostCount - 1)) * sideLen;
+          postDummy.position.set(
+            innerEdgeX,
+            sideFasciaTopY + sidePostH / 2,
+            pz,
+          );
+          postDummy.rotation.set(0, 0, 0);
+          postDummy.scale.set(1, 1, 1);
+          postDummy.updateMatrix();
+          sidePostInst.setMatrixAt(i, postDummy.matrix);
+        }
+        sidePostInst.instanceMatrix.needsUpdate = true;
+        sideRailingGroup.add(sidePostInst);
+
+        // Open front end-cap guard along z = sideStartZ (closes the stage-facing gallery drop)
+        const endSpanX = Math.abs(outerEdgeX - innerEdgeX);
+        if (endSpanX > 0.35) {
+          const outerGuardTopY = Math.max(sideRailY, sideTopOuterY + 0.85);
+          const endStart = new THREE.Vector3(innerEdgeX, sideRailY, b.sideStartZ);
+          const endFinish = new THREE.Vector3(
+            outerEdgeX,
+            outerGuardTopY,
+            b.sideStartZ,
+          );
+          const endDelta = new THREE.Vector3().subVectors(endFinish, endStart);
+          const endRailLen = endDelta.length();
+          if (endRailLen > 0.1) {
+            const endRail = new THREE.Mesh(
+              new THREE.CylinderGeometry(railRadius, railRadius, endRailLen, 10),
+              mats.metalRail,
+            );
+            endRail.name = 'BalconyEndReturnHandrail';
+            endRail.position.copy(endStart).addScaledVector(endDelta, 0.5);
+            endRail.quaternion.setFromUnitVectors(
+              new THREE.Vector3(0, 1, 0),
+              endDelta.clone().normalize(),
+            );
+            sideRailingGroup.add(endRail);
+          }
+
+          // Wall-side end post anchoring the return handrail into the outer deck edge
+          const outerPostH = Math.max(0.15, outerGuardTopY - sideTopOuterY);
+          const outerPost = new THREE.Mesh(
+            new THREE.CylinderGeometry(postRadius, postRadius, outerPostH, 8),
+            mats.metalRail,
+          );
+          outerPost.name = 'BalconyEndOuterPost';
+          outerPost.position.set(
+            outerEdgeX - sign * 0.04,
+            sideTopOuterY + outerPostH / 2,
+            b.sideStartZ,
+          );
+          sideRailingGroup.add(outerPost);
+
+          // Sloped clear tempered glass end panel spanning cleanly from inner corner post to outer wall
+          const endGlassPositions: number[] = [];
+          const endGlassUvs: number[] = [];
+          const endGlassIndices: number[] = [];
+          appendIndexedQuad(
+            endGlassPositions,
+            endGlassUvs,
+            endGlassIndices,
+            { x: innerEdgeX, y: b.sideFrontY, z: b.sideStartZ },
+            { x: outerEdgeX, y: sideTopOuterY, z: b.sideStartZ },
+            {
+              x: outerEdgeX,
+              y: outerGuardTopY - railRadius,
+              z: b.sideStartZ,
+            },
+            { x: innerEdgeX, y: sideRailY - railRadius, z: b.sideStartZ },
+          );
+          const endGlassGeo = new THREE.BufferGeometry();
+          endGlassGeo.setAttribute(
+            'position',
+            new THREE.Float32BufferAttribute(endGlassPositions, 3),
+          );
+          endGlassGeo.setAttribute(
+            'uv',
+            new THREE.Float32BufferAttribute(endGlassUvs, 2),
+          );
+          endGlassGeo.setIndex(endGlassIndices);
+          endGlassGeo.computeVertexNormals();
+          const endGlass = new THREE.Mesh(endGlassGeo, mats.balustradeGlass);
+          endGlass.name = 'BalconyEndGlassBalustrade';
+          endGlass.userData.isTransparentBalustrade = true;
+          sideRailingGroup.add(endGlass);
+        }
+
+        group.add(sideRailingGroup);
       }
     }
 

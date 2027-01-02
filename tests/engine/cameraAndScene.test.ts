@@ -352,8 +352,13 @@ describe('3D Engine CameraRig & Venue Riser Invariants', () => {
         let cur: THREE.Object3D | null = obj;
         while (cur) {
           if (cur.name.startsWith('Balcony_')) {
-            blockers.push(obj);
-            supports.push(obj);
+            // Clear tempered glass balustrades are transparent (patrons look through them)
+            // and vertical glass panes are not walkable floor supports; all opaque structural
+            // decks, parapets, metal base shoes, stanchion posts, and handrails remain checked.
+            if (!obj.userData.isTransparentBalustrade) {
+              blockers.push(obj);
+              supports.push(obj);
+            }
             break;
           }
           if (
@@ -776,6 +781,88 @@ describe('3D Engine CameraRig & Venue Riser Invariants', () => {
     expect(readSrgb(bestSeat.instanceIndex)).not.toEqual([34, 197, 94]);
     builder.setSeatColorMode('acoustic-heatmap');
     expect(readSrgb(bestSeat.instanceIndex)).toEqual([34, 197, 94]);
+
+    builder.dispose();
+    materialLib.dispose();
+  });
+
+  it('builds complete architectural balcony balustrades (base shoe, safety glass, stanchions, handrails, and side end-caps) above front-row edges across all 9 venues', () => {
+    const materialLib = new ProceduralMaterialLibrary(2);
+    const builder = new VenueSceneBuilder(materialLib);
+    const scene = new THREE.Scene();
+
+    for (const summary of listVenues()) {
+      const venue = getVenueById(summary.id)!;
+      builder.buildVenue(venue, scene);
+      builder.root.updateMatrixWorld(true);
+
+      const halfW = venue.dimensions.widthM / 2;
+      for (const b of venue.balconies) {
+        const balcGroup = builder.root.getObjectByName(`Balcony_${b.tierId}`);
+        expect(balcGroup, `[${venue.id}] missing Balcony_${b.tierId}`).toBeDefined();
+
+        const rearRailing = balcGroup!.getObjectByName('BalconyRearRailing');
+        expect(rearRailing, `[${venue.id}:${b.tierId}] missing BalconyRearRailing`).toBeDefined();
+        expect(rearRailing!.getObjectByName('BalconyRailBaseShoe')).toBeDefined();
+        const rearGlass = rearRailing!.getObjectByName('BalconyGlassBalustrade');
+        expect(rearGlass).toBeDefined();
+        expect(rearGlass!.userData.isTransparentBalustrade).toBe(true);
+        const rearRail = rearRailing!.getObjectByName('BalconyTopHandrail');
+        expect(rearRail).toBeDefined();
+        const rearPosts = rearRailing!.getObjectByName('BalconyRailPosts') as
+          | THREE.InstancedMesh
+          | undefined;
+        expect(rearPosts?.count).toBeGreaterThanOrEqual(4);
+
+        const rearRailBox = new THREE.Box3().setFromObject(rearRail!);
+        const rearRailCenterY = (rearRailBox.min.y + rearRailBox.max.y) / 2;
+        expect(rearRailCenterY - b.frontY).toBeGreaterThanOrEqual(1.0);
+
+        const outerX = Math.min(halfW - 0.1, b.sideOuterX);
+        const hasSides =
+          b.hasSideGalleries !== false &&
+          b.sideEndZ > b.sideStartZ &&
+          outerX > b.sideInnerX + 0.05;
+
+        if (hasSides) {
+          for (const sideName of ['BalconySideRailing_L', 'BalconySideRailing_R'] as const) {
+            const sideRailing = balcGroup!.getObjectByName(sideName);
+            expect(sideRailing, `[${venue.id}:${b.tierId}] missing ${sideName}`).toBeDefined();
+            expect(sideRailing!.getObjectByName('BalconyRailBaseShoe')).toBeDefined();
+            const sideGlass = sideRailing!.getObjectByName('BalconyGlassBalustrade');
+            expect(sideGlass).toBeDefined();
+            expect(sideGlass!.userData.isTransparentBalustrade).toBe(true);
+            const sideRail = sideRailing!.getObjectByName('BalconyTopHandrail');
+            expect(sideRail).toBeDefined();
+            const sidePosts = sideRailing!.getObjectByName('BalconyRailPosts') as
+              | THREE.InstancedMesh
+              | undefined;
+            expect(sidePosts?.count).toBeGreaterThanOrEqual(1);
+            expect(sideRailing!.getObjectByName('BalconyEndReturnHandrail')).toBeDefined();
+            const endGlass = sideRailing!.getObjectByName('BalconyEndGlassBalustrade');
+            expect(endGlass).toBeDefined();
+            expect(endGlass!.userData.isTransparentBalustrade).toBe(true);
+
+            const sideRailBox = new THREE.Box3().setFromObject(sideRail!);
+            const sideRailCenterY = (sideRailBox.min.y + sideRailBox.max.y) / 2;
+            expect(sideRailCenterY - b.sideFrontY).toBeGreaterThanOrEqual(1.1);
+          }
+        }
+      }
+    }
+
+    // Specific Esplanade Concert Hall Circle 1 right side gallery check (guards front-row floor clearance)
+    const esplanade = getVenueById('esplanade-concert-hall')!;
+    builder.buildVenue(esplanade, scene);
+    builder.root.updateMatrixWorld(true);
+    const c1RightSeat = esplanade.seats.find((s) => s.id === 'C1-R-A-01')!;
+    const c1RightRail = builder.root
+      .getObjectByName('Balcony_circle-1')!
+      .getObjectByName('BalconySideRailing_R')!
+      .getObjectByName('BalconyTopHandrail')!;
+    const railBox = new THREE.Box3().setFromObject(c1RightRail);
+    const railCenterY = (railBox.min.y + railBox.max.y) / 2;
+    expect(railCenterY - c1RightSeat.position.y).toBeGreaterThanOrEqual(0.7);
 
     builder.dispose();
     materialLib.dispose();

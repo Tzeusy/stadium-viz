@@ -164,10 +164,14 @@ export interface BalconySpec {
    * creating authentic horseshoe / fan-shaped balconies. Defaults to 0 (straight).
    */
   readonly frontCurveDepthM?: number;
-  /** Optional solid front parapet lip height above frontY (meters; defaults to 0.50 m). */
+  /** Optional solid front parapet lip height above frontY (meters; defaults to 0.66 m). */
   readonly parapetHeightM?: number;
-  /** Optional solid side-gallery parapet lip height above sideFrontY (meters; defaults to 0.42 m). */
+  /** Optional solid side-gallery parapet lip height above sideFrontY (meters; defaults to 0.72 m). */
   readonly sideParapetHeightM?: number;
+  /** Optional rear-balcony top handrail height above frontY (meters; defaults to parapetHeightM + 0.44 m). */
+  readonly railHeightM?: number;
+  /** Optional side-gallery top handrail height above sideFrontY (meters; defaults to sideParapetHeightM + 0.48 m). */
+  readonly sideRailHeightM?: number;
   /** When false, renders a rear-only balcony without left/right side gallery wings. Defaults to true. */
   readonly hasSideGalleries?: boolean;
   readonly sideInnerX: number;
